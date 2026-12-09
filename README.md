@@ -1,6 +1,4 @@
-# ByteSize-4
-Real-time, action-conditioned generative world model simulator streaming interactive AI-generated video to the browser via WebRTC.
-# WorldForge
+# WorldForge (ByteSize-4)
 
 **Action-Conditioned Generative World Model Simulator** built for the *Infotact Solutions – Frontier Generative AI Engineering* internship.
 
