@@ -14,6 +14,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
 
   const [status, setStatus] = useState("disconnected");
   const [iceState, setIceState] = useState("new");
+  const [channelReady, setChannelReady] = useState(false);
   const [fps, setFps] = useState(0);
   const [error, setError] = useState("");
 
@@ -35,6 +36,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
     }
     fpsCounterRef.current = { frames: 0, lastSample: performance.now() };
     setFps(0);
+    setChannelReady(false);
     setIceState("closed");
     setStatus("disconnected");
   }, [videoRef]);
@@ -76,6 +78,8 @@ export function useWebRTC({ canvasRef, videoRef }) {
         ordered: false,
         maxRetransmits: 0,
       });
+      channel.onopen = () => setChannelReady(true);
+      channel.onclose = () => setChannelReady(false);
       channelRef.current = channel;
       pc.addTransceiver("video", { direction: "recvonly" });
 
@@ -123,5 +127,29 @@ export function useWebRTC({ canvasRef, videoRef }) {
     }
   }, [drawLoop, stopStream, videoRef]);
 
-  return { status, iceState, fps, error, connect, disconnect: stopStream };
+  const sendAction = useCallback((actionPayload) => {
+    const channel = channelRef.current;
+    if (!channel || channel.readyState !== "open") {
+      return false;
+    }
+    channel.send(
+      JSON.stringify({
+        type: "action",
+        ...actionPayload,
+        ts: Math.round(performance.now()),
+      })
+    );
+    return true;
+  }, []);
+
+  return {
+    status,
+    iceState,
+    channelReady,
+    fps,
+    error,
+    connect,
+    disconnect: stopStream,
+    sendAction,
+  };
 }
