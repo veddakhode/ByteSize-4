@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from aiortc import RTCPeerConnection, RTCSessionDescription
 
 from video_track import DummyWorldTrack
-   import json
+import json
 import time
 import uuid
 from typing import Any
@@ -62,44 +62,60 @@ async def cleanup_peer(pc: RTCPeerConnection, peer_id: str, reason: str) -> None
     try:
         await pc.close()
     except Exception as exc:
-        log_event("peer_cleanup_error", peer_id, error=str(exc))
-        
+        log_event("peer_cleanup_error", peer_id, error=str(exc)) 
+       
+  def handle_datachannel_message(peer_id: str, label: str, message: str | bytes) -> None:
+     raw = message.decode("utf-8", errors="replace") if isinstance(message, bytes) else message
+     try:
+        data = json. loads(raw) 
+      except Exception:
+         log_event("datachannel_invalid_json", peer_id, label=label, raw_preview=raw[:120]) 
+         return
+
+      action = data.get("action") if isinstance (data, dict) else None
+      ts = data. get("ts") if isinstance (data, dict) else None
+
+      if not isinstance (action, str) or not action. strip() or not isinstance (ts, (int, float) or isinstance (ts, bool) :
+          log_event("datachannel_invalid_payload", peer_id, label=label, raw_preview=raw[:120]) 
+          return
+
+      log_event("datachannel_action ", peer_id, label=label, action=action, ts=ts) 
+
+
 @app.post("/offer")
-async def offer(payload: OfferPayload):
+async def offer(payload: OfferPayload) -> dict[str, str]:
     peer_id = str(uuid.uuid4())[:8]
     pc = RTCPeerConnection()
     pcs.add(pc)
-@pc.on("connectionstatechange")
-async def on_connectionstatechange() -> None:
-    state = pc.connectionState
-    log_event("connection_state", peer_id, state=state)
-    if state in ("failed", "closed", "disconnected"):
-        await cleanup_peer(pc, peer_id, reason=f"connectionState={state}")
 
-@pc.on("datachannel")
-def on_datachannel(channel) -> None:
-    log_event("datachannel_open", peer_id, label=channel.label)
+    @pc.on("connectionstatechange")
+    async def on_connectionstatechange() -> None:
+        state = pc.connectionState
+        log_event("connection_state", peer_id, state=state)
+        if state in ("failed", "closed", "disconnected"):
+            await cleanup_peer(pc, peer_id, reason=f"connectionState={state}")
+           
+     @pc.on("datachannel")
+     def on_datachannel(channel) -> None:
+         log_event("datachannel_open", peer_id, label=channel.label)
+        
+         @channel.on("close")
+         def on_channel_close() -> None:
+             log_event("datachannel_close", peer_id, label=channel.label)
+            
+         @channel.on("message")
+         def on_message(message: str | bytes) -> None:
+             handle_datachannel_message(peer_id, channel. label, message) 
 
-    @channel.on("close")
-    def on_channel_close() -> None:
-        log_event("datachannel_close", peer_id, label=channel.label)
+      await pc.setRemoteDescription(
+         RTCSessionDescription(sdp=payload.sdp, type=payload.type)
+      )
+      pc.addTrack(DummyWorldTrack())
 
-    @channel.on("message")
-    def on_message(message: str | bytes) -> None:
-        # Day 3 JSON action payload parsing & validation goes here
-        handle_datachannel_message(peer_id, channel.label, message)
+      answer = await pc.createAnswer()
+      await pc.setLocalDescription(answer)
 
-
-
-    await pc.setRemoteDescription(
-        RTCSessionDescription(sdp=payload.sdp, type=payload.type)
-    )
-    pc.addTrack(DummyWorldTrack())
-
-    answer = await pc.createAnswer()
-    await pc.setLocalDescription(answer)
-
-    return {
-        "sdp": pc.localDescription.sdp,
-        "type": pc.localDescription.type,
+      return {
+          "sdp": pc.localDescription.sdp,
+          "type": pc.localDescription.type,
     }
