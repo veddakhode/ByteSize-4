@@ -9,6 +9,11 @@ from pydantic import BaseModel
 from aiortc import RTCPeerConnection, RTCSessionDescription
 
 from video_track import DummyWorldTrack
+   import json
+import time
+import uuid
+from typing import Any
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("worldforge.backend")
@@ -44,26 +49,47 @@ app.add_middleware(
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "worldforge-backend"}
 
+# Structured helper so every log has consistent fields
+def log_event(event: str, peer_id: str, **fields: Any) -> None:
+    payload = {"event": event, "peer_id": peer_id, "ts_ms": round(time.time() * 1000, 2), **fields}
+    logger.info(json.dumps(payload))
 
+async def cleanup_peer(pc: RTCPeerConnection, peer_id: str, reason: str) -> None:
+    if pc not in pcs:
+        return
+    pcs.discard(pc)
+    log_event("peer_cleanup", peer_id, reason=reason, remaining_peers=len(pcs))
+    try:
+        await pc.close()
+    except Exception as exc:
+        log_event("peer_cleanup_error", peer_id, error=str(exc))
+        
 @app.post("/offer")
-async def offer(payload: OfferPayload) -> dict[str, str]:
+async def offer(payload: OfferPayload):
+    peer_id = str(uuid.uuid4())[:8]
     pc = RTCPeerConnection()
     pcs.add(pc)
+@pc.on("connectionstatechange")
+async def on_connectionstatechange() -> None:
+    state = pc.connectionState
+    log_event("connection_state", peer_id, state=state)
+    if state in ("failed", "closed", "disconnected"):
+        await cleanup_peer(pc, peer_id, reason=f"connectionState={state}")
 
-    @pc.on("connectionstatechange")
-    async def on_connectionstatechange() -> None:
-        logger.info("WebRTC connection state: %s", pc.connectionState)
-        if pc.connectionState in ("failed", "closed", "disconnected"):
-            await pc.close()
-            pcs.discard(pc)
+@pc.on("datachannel")
+def on_datachannel(channel) -> None:
+    log_event("datachannel_open", peer_id, label=channel.label)
 
-    @pc.on("datachannel")
-    def on_datachannel(channel) -> None:
-        logger.info("DataChannel opened: %s", channel.label)
+    @channel.on("close")
+    def on_channel_close() -> None:
+        log_event("datachannel_close", peer_id, label=channel.label)
 
-        @channel.on("message")
-        def on_message(message: str) -> None:
-            logger.debug("Action received: %s", message)
+    @channel.on("message")
+    def on_message(message: str | bytes) -> None:
+        # Day 3 JSON action payload parsing & validation goes here
+        handle_datachannel_message(peer_id, channel.label, message)
+
+
 
     await pc.setRemoteDescription(
         RTCSessionDescription(sdp=payload.sdp, type=payload.type)
