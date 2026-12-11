@@ -8,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from aiortc import RTCPeerConnection, RTCSessionDescription
 
-from video_track import DummyWorldTrack
+from .video_track import DummyWorldTrack
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("worldforge.backend")
