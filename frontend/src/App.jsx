@@ -21,13 +21,23 @@ export default function App() {
     iceState,
     channelReady,
     fps,
+    latencyMs,
     error,
     connect,
     disconnect,
     sendAction,
+    sendPing,
+    resetWorld,
   } = useWebRTC({ canvasRef, videoRef });
 
   const isConnected = status === "connected";
+
+  useEffect(() => {
+    if (!channelReady) return;
+    sendPing();
+    const timer = setInterval(sendPing, 2000);
+    return () => clearInterval(timer);
+  }, [channelReady, sendPing]);
 
   useEffect(() => {
     const handleKeyChange = (pressed) => (event) => {
@@ -76,6 +86,9 @@ export default function App() {
         <h1>WorldForge Playground</h1>
         <div className="telemetry">
           <span className="metric-pill">FPS: {isConnected ? fps : "--"}</span>
+          <span className="metric-pill">
+            RTT: {latencyMs !== null ? `${latencyMs}ms` : "--"}
+          </span>
           <span className="metric-pill">ICE: {iceState}</span>
           <span className="metric-pill">
             DC: {channelReady ? "open" : "closed"}
@@ -97,6 +110,7 @@ export default function App() {
         {isConnected && (
           <div className="hud-overlay">
             <span>{fps} FPS</span>
+            <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
             <span>320×240</span>
           </div>
         )}
@@ -127,19 +141,31 @@ export default function App() {
       </section>
 
       <footer className="controls">
-        {isConnected || status === "connecting" ? (
-          <button className="btn disconnect" onClick={disconnect}>
-            Disconnect
+        <div className="btn-group">
+          {isConnected || status === "connecting" ? (
+            <button className="btn disconnect" onClick={disconnect}>
+              Disconnect
+            </button>
+          ) : (
+            <button className="btn" onClick={connect}>
+              Connect Stream
+            </button>
+          )}
+          <button
+            className="btn secondary"
+            onClick={() => {
+              resetWorld();
+              setLastAction("RESET [0, 0]");
+            }}
+            disabled={!channelReady}
+          >
+            Reset World
           </button>
-        ) : (
-          <button className="btn" onClick={connect}>
-            Connect Stream
-          </button>
-        )}
+        </div>
         <span className="hint">
           {error
             ? error
-            : "Week 1 Day 3: W/A/S/D keyboard capture + DataChannel action sender"}
+            : "Week 1 Day 4: DataChannel RTT latency HUD + Reset World action"}
         </span>
       </footer>
     </main>

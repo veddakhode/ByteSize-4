@@ -177,6 +177,17 @@
   background: #dc2626;
 }
 
+.btn-group {
+  display: flex;
+  gap: 8px;
+}
+
+.btn.secondary {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #e2e8f0;
+}
+
 .hint {
   font-size: 0.85rem;
   color: #9ca3af;
