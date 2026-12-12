@@ -13,12 +13,29 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
 .header h1 {
   font-size: 1.25rem;
   font-weight: 600;
+}
+
+.telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.metric-pill {
+  font-size: 0.78rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  color: #cbd5e1;
 }
 
 .status-badge {
@@ -54,11 +71,91 @@
   image-rendering: pixelated;
 }
 
+.hud-overlay {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(3, 7, 18, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #e2e8f0;
+  pointer-events: none;
+}
+
 .controls {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+}
+
+.keypad-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 14px;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+}
+
+.wasd-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.wasd-row {
+  display: flex;
+  gap: 4px;
+}
+
+.keycap {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #94a3b8;
+  transition: background 0.08s ease, color 0.08s ease, transform 0.08s ease;
+}
+
+.keycap.active {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+  transform: translateY(1px);
+}
+
+.action-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.action-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+}
+
+.action-value {
+  font-size: 0.82rem;
+  color: #e2e8f0;
 }
 
 .btn {
