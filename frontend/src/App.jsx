@@ -1,104 +1,89 @@
 import { useEffect, useRef, useState } from "react";
+import { useWebRTC } from "./hooks/useWebRTC";
 import "./App.css";
 
-const BACKEND_URL = "http://localhost:8000";
+const ACTION_KEYS = new Set(["W", "A", "S", "D"]);
+
+function computeActionVector(keys) {
+  const x = (keys.has("D") ? 1 : 0) - (keys.has("A") ? 1 : 0);
+  const y = (keys.has("W") ? 1 : 0) - (keys.has("S") ? 1 : 0);
+  return [x, y];
+}
 
 export default function App() {
   const canvasRef = useRef(null);
   const videoRef = useRef(null);
-  const pcRef = useRef(null);
-  const rafRef = useRef(null);
+  const [activeKeys, setActiveKeys] = useState(() => new Set());
+  const [lastAction, setLastAction] = useState("idle");
 
-  const [status, setStatus] = useState("disconnected");
-  const [error, setError] = useState("");
-
-  const stopStream = () => {
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (pcRef.current) {
-      pcRef.current.close();
-      pcRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setStatus("disconnected");
-  };
-
-  useEffect(() => stopStream, []);
-
-  const drawLoop = () => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (video && canvas && video.readyState >= 2) {
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    }
-    rafRef.current = requestAnimationFrame(drawLoop);
-  };
-
-  const connectWebRTC = async () => {
-    setError("");
-    setStatus("connecting");
-
-    try {
-      const pc = new RTCPeerConnection();
-      pcRef.current = pc;
-
-      // Placeholder DataChannel for Week 2 W/A/S/D action streaming
-      pc.createDataChannel("actions", { ordered: false, maxRetransmits: 0 });
-      pc.addTransceiver("video", { direction: "recvonly" });
-
-      pc.ontrack = (event) => {
-        const video = videoRef.current;
-        if (video && event.streams[0]) {
-          video.srcObject = event.streams[0];
-          video.play().catch(() => {});
-          if (!rafRef.current) {
-            rafRef.current = requestAnimationFrame(drawLoop);
-          }
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        setStatus(pc.connectionState);
-      };
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const response = await fetch(`${BACKEND_URL}/offer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sdp: pc.localDescription.sdp,
-          type: pc.localDescription.type,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Signaling failed (${response.status})`);
-      }
-
-      const answer = await response.json();
-      await pc.setRemoteDescription(new RTCSessionDescription(answer));
-    } catch (err) {
-      setError(err.message || "Failed to connect to WebRTC backend");
-      stopStream();
-    }
-  };
+  const {
+    status,
+    iceState,
+    channelReady,
+    fps,
+    error,
+    connect,
+    disconnect,
+    sendAction,
+  } = useWebRTC({ canvasRef, videoRef });
 
   const isConnected = status === "connected";
+
+  useEffect(() => {
+    const handleKeyChange = (pressed) => (event) => {
+      if (pressed && event.repeat) return;
+      const key = event.key.toUpperCase();
+      if (!ACTION_KEYS.has(key)) return;
+
+      setActiveKeys((prev) => {
+        if (pressed && prev.has(key)) return prev;
+        if (!pressed && !prev.has(key)) return prev;
+
+        const next = new Set(prev);
+        if (pressed) {
+          next.add(key);
+        } else {
+          next.delete(key);
+        }
+
+        const vector = computeActionVector(next);
+        const sent = sendAction({ key, pressed, vector });
+        setLastAction(
+          `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`
+        );
+        return next;
+      });
+    };
+
+    const onKeyDown = handleKeyChange(true);
+    const onKeyUp = handleKeyChange(false);
+    const onBlur = () => setActiveKeys(new Set());
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [sendAction]);
 
   return (
     <main className="app">
       <header className="header">
         <h1>WorldForge Playground</h1>
-        <span className={`status-badge ${isConnected ? "connected" : ""}`}>
-          {status}
-        </span>
+        <div className="telemetry">
+          <span className="metric-pill">FPS: {isConnected ? fps : "--"}</span>
+          <span className="metric-pill">ICE: {iceState}</span>
+          <span className="metric-pill">
+            DC: {channelReady ? "open" : "closed"}
+          </span>
+          <span className={`status-badge ${isConnected ? "connected" : ""}`}>
+            {status}
+          </span>
+        </div>
       </header>
 
       <section className="viewport">
@@ -109,20 +94,52 @@ export default function App() {
           height={240}
           className="world-canvas"
         />
+        {isConnected && (
+          <div className="hud-overlay">
+            <span>{fps} FPS</span>
+            <span>320×240</span>
+          </div>
+        )}
+      </section>
+
+      <section className="keypad-bar">
+        <div className="wasd-grid" aria-label="WASD action controls">
+          <div className="wasd-row">
+            <span className={`keycap ${activeKeys.has("W") ? "active" : ""}`}>
+              W
+            </span>
+          </div>
+          <div className="wasd-row">
+            {["A", "S", "D"].map((k) => (
+              <span
+                key={k}
+                className={`keycap ${activeKeys.has(k) ? "active" : ""}`}
+              >
+                {k}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="action-readout">
+          <span className="action-label">Last Action</span>
+          <code className="action-value">{lastAction}</code>
+        </div>
       </section>
 
       <footer className="controls">
         {isConnected || status === "connecting" ? (
-          <button className="btn disconnect" onClick={stopStream}>
+          <button className="btn disconnect" onClick={disconnect}>
             Disconnect
           </button>
         ) : (
-          <button className="btn" onClick={connectWebRTC}>
+          <button className="btn" onClick={connect}>
             Connect Stream
           </button>
         )}
         <span className="hint">
-          {error ? error : "Week 1: Dummy 30 FPS aiortc WebRTC stream"}
+          {error
+            ? error
+            : "Week 1 Day 3: W/A/S/D keyboard capture + DataChannel action sender"}
         </span>
       </footer>
     </main>
