@@ -1,122 +1,98 @@
-"""WorldForge WebRTC video track implementations."""
-
 import asyncio
-import fractions
-import time
+from typing import Any
 
-import numpy as np
 from aiortc import VideoStreamTrack
 from av import VideoFrame
+import cv2
+import numpy as np
 
 
+# Replace this fallback with your existing WorldTrack class if already defined in video_track.py
 class WorldTrack(VideoStreamTrack):
-    """Base class for WorldForge video tracks."""
-
     kind = "video"
 
-    def __init__(
-        self,
-        width: int = 320,
-        height: int = 240,
-        fps: int = 30,
-    ) -> None:
+    def __init__(self, width: int = 1280, height: int = 720, fps: int = 30) -> None:
         super().__init__()
-
         self.width = width
         self.height = height
         self.fps = fps
-        self._frame_interval = 1.0 / fps
-        self._frame_count = 0
-        self._start_time: float | None = None
-
-    async def _wait_for_next_frame(self) -> None:
-        """Maintain the requested frame rate."""
-
-        if self._start_time is None:
-            self._start_time = time.monotonic()
-
-        target_time = (
-            self._start_time
-            + self._frame_count * self._frame_interval
-        )
-
-        delay = target_time - time.monotonic()
-
-        if delay > 0:
-            await asyncio.sleep(delay)
-
-    def _create_frame(self, rgb: np.ndarray) -> VideoFrame:
-        """Create a timestamped video frame."""
-
-        frame = VideoFrame.from_ndarray(rgb, format="rgb24")
-        frame.pts = self._frame_count
-        frame.time_base = fractions.Fraction(1, self.fps)
-
-        self._frame_count += 1
-        return frame
+        self._pts = 0
 
     async def recv(self) -> VideoFrame:
-        """Generate the next video frame in subclasses."""
+        await asyncio.sleep(1 / self.fps)
+        frame_bgr = np.zeros((self.height, self.width, 3), dtype=np.uint8)
+        frame = VideoFrame.from_ndarray(frame_bgr, format="bgr24")
+        self._pts += int(90000 / self.fps)
+        frame.pts = self._pts
+        frame.time_base = "1/90000"
+        return frame
 
-        raise NotImplementedError(
-            "WorldTrack subclasses must implement recv()."
-        )
 
-
-class DummyWorldTrack(WorldTrack):
-    """Generates a 30 FPS animated test pattern."""
+class PlayerWorldTrack(WorldTrack):
+    """Subclass of WorldTrack that moves a white square on W/A/S/D actions."""
 
     def __init__(
         self,
-        width: int = 320,
-        height: int = 240,
-        fps: int = 30,
+        width: int = 1280,
+        height: int = 720,
+        square_size: int = 60,
+        step: int = 24,
+        **kwargs: Any,
     ) -> None:
-        super().__init__(width, height, fps)
+        super().__init__(width=width, height=height, **kwargs)
+        self.square_size = square_size
+        self.step = step
+        self._lock = asyncio.Lock()
 
-        x = np.linspace(0, 1, width, dtype=np.float32)
-        y = np.linspace(0, 1, height, dtype=np.float32)
+        # Start centered in the frame
+        self.x = max(0, (self.width - self.square_size) // 2)
+        self.y = max(0, (self.height - self.square_size) // 2)
 
-        self._x_grid, self._y_grid = np.meshgrid(x, y)
+    async def handle_action(self, action: str, pressed: bool | None = True) -> tuple[int, int]:
+        """Update white square position for W/A/S/D actions."""
+        if pressed is False:
+            return self.x, self.y
+
+        key = (action or "").strip().upper()
+        dx, dy = 0, 0
+
+        if key == "W":
+            dy = -self.step
+        elif key == "S":
+            dy = self.step
+        elif key == "A":
+            dx = -self.step
+        elif key == "D":
+            dx = self.step
+        else:
+            return self.x, self.y
+
+        async with self._lock:
+            max_x = max(0, self.width - self.square_size)
+            max_y = max(0, self.height - self.square_size)
+            self.x = min(max(0, self.x + dx), max_x)
+            self.y = min(max(0, self.y + dy), max_y)
+            return self.x, self.y
 
     async def recv(self) -> VideoFrame:
-        await self._wait_for_next_frame()
+        frame = await super().recv()
+        img = frame.to_ndarray(format="bgr24")
 
-        t = self._frame_count * 0.08
+        async with self._lock:
+            h, w = img.shape[:2]
+            self.height, self.width = h, w
+            max_x = max(0, w - self.square_size)
+            max_y = max(0, h - self.square_size)
+            self.x = min(max(0, self.x), max_x)
+            self.y = min(max(0, self.y), max_y)
 
-        r = (
-            (np.sin(self._x_grid * 6.28 + t) * 0.5 + 0.5)
-            * 255
-        ).astype(np.uint8)
+            x1, y1 = int(self.x), int(self.y)
+            x2, y2 = int(self.x + self.square_size), int(self.y + self.square_size)
 
-        g = (
-            (np.cos(self._y_grid * 6.28 - t) * 0.5 + 0.5)
-            * 255
-        ).astype(np.uint8)
+        # Draw filled white square (BGR: 255, 255, 255)
+        cv2.rectangle(img, (x1, y1), (x2, y2), (255, 255, 255), thickness=-1)
 
-        b = np.full(
-            (self.height, self.width),
-            96,
-            dtype=np.uint8,
-        )
-
-        rgb = np.stack([r, g, b], axis=-1)
-
-        box_size = 32
-
-        bx = int(
-            (np.sin(t * 1.3) * 0.5 + 0.5)
-            * (self.width - box_size)
-        )
-
-        by = int(
-            (np.cos(t * 0.9) * 0.5 + 0.5)
-            * (self.height - box_size)
-        )
-
-        rgb[
-            by:by + box_size,
-            bx:bx + box_size,
-        ] = 255
-
-        return self._create_frame(rgb)
+        out_frame = VideoFrame.from_ndarray(img, format="bgr24")
+        out_frame.pts = frame.pts
+        out_frame.time_base = frame.time_base
+        return out_frame
