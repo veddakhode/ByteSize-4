@@ -15,6 +15,7 @@ export default function App() {
   const videoRef = useRef(null);
   const [activeKeys, setActiveKeys] = useState(() => new Set());
   const [lastAction, setLastAction] = useState("idle");
+  const [actionLog, setActionLog] = useState([]);
 
   const {
     status,
@@ -58,9 +59,12 @@ export default function App() {
 
         const vector = computeActionVector(next);
         const sent = sendAction({ key, pressed, vector });
-        setLastAction(
-          `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`
-        );
+        const summary = `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`;
+        setLastAction(summary);
+        setActionLog((logs) => [
+          { id: `${Date.now()}-${Math.random()}`, text: summary },
+          ...logs.slice(0, 4),
+        ]);
         return next;
       });
     };
@@ -137,6 +141,13 @@ export default function App() {
         <div className="action-readout">
           <span className="action-label">Last Action</span>
           <code className="action-value">{lastAction}</code>
+          {actionLog.length > 0 && (
+            <ul className="action-log" aria-label="Recent actions">
+              {actionLog.map((entry) => (
+                <li key={entry.id}>{entry.text}</li>
+              ))}
+            </ul>
+          )}
         </div>
       </section>
 
@@ -165,7 +176,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 1 Day 4: DataChannel RTT latency HUD + Reset World action"}
+            : "Week 1 Day 5: Live action log + DataChannel RTT latency"}
         </span>
       </footer>
     </main>
