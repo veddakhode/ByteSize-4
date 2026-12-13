@@ -67,6 +67,7 @@ def handle_datachannel_message(
     peer_id: str,
     label: str,
     message: str | bytes,
+    channel: Any,
 ) -> None:
     raw = (
         message.decode("utf-8", errors="replace")
@@ -94,7 +95,31 @@ def handle_datachannel_message(
         )
         return
 
-    # Support both frontend key and action fields
+    # Reply to ping messages with the same timestamp.
+    if data.get("type") == "ping":
+        ts = data.get("ts")
+
+        if (
+            isinstance(ts, (int, float))
+            and not isinstance(ts, bool)
+            and channel.readyState == "open"
+        ):
+            channel.send(
+                json.dumps({
+                    "type": "pong",
+                    "ts": ts,
+                })
+            )
+
+            log_event(
+                "datachannel_pong",
+                peer_id,
+                label=label,
+                ts=ts,
+            )
+        return
+
+    # Support both frontend key and action fields.
     action = data.get("key") or data.get("action")
     ts = data.get("ts")
 
@@ -171,7 +196,7 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
 
     disconnect_task: asyncio.Task | None = None
 
-    # Wait five seconds before cleaning up a disconnected peer
+    # Wait five seconds before cleaning up a disconnected peer.
     async def wait_for_recovery() -> None:
         await asyncio.sleep(5)
 
@@ -227,6 +252,7 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
                     peer_id,
                 )
 
+    # Handle WebRTC DataChannel connections.
     @pc.on("datachannel")
     def on_datachannel(channel) -> None:
         log_event(
@@ -249,6 +275,7 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
                 peer_id,
                 channel.label,
                 message,
+                channel,
             )
 
     try:
