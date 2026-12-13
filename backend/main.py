@@ -1,25 +1,16 @@
-"""FastAPI + aiortc WebRTC signaling server for WorldForge."""
-
 import asyncio
-import json
-import logging
-import time
-import uuid
 from contextlib import asynccontextmanager
+import json
 from typing import Any
+import uuid
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from backend.video_track import DummyWorldTrack
-
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("worldforge.backend")
-
-pcs: set[RTCPeerConnection] = set()
+# Use `from video_track import PlayerWorldTrack` if running uvicorn from `backend/`
+from backend.video_track import PlayerWorldTrack
 
 
 class OfferPayload(BaseModel):
@@ -27,65 +18,33 @@ class OfferPayload(BaseModel):
     type: str
 
 
-# Structured logging helper
-def log_event(event: str, peer_id: str, **fields: Any) -> None:
-    payload = {
-        "event": event,
-        "peer_id": peer_id,
-        "ts_ms": round(time.time() * 1000, 2),
-        **fields,
-    }
-    logger.info(json.dumps(payload))
+pcs: set[RTCPeerConnection] = set()
+peer_tracks: dict[str, PlayerWorldTrack] = {}
+peer_by_pc: dict[RTCPeerConnection, str] = {}
 
 
-# Cleanly close and remove a peer connection
-async def cleanup_peer(
-    pc: RTCPeerConnection,
-    peer_id: str,
-    reason: str,
-) -> None:
-    if pc not in pcs:
-        return
+def log_event(event_name: str, peer_id: str | None = None, **kwargs: Any) -> None:
+    print({"event": event_name, "peer_id": peer_id, **kwargs})
 
+
+async def cleanup_peer(pc: RTCPeerConnection, peer_id: str, reason: str) -> None:
     pcs.discard(pc)
-
-    log_event(
-        "peer_cleanup",
-        peer_id,
-        reason=reason,
-        remaining_peers=len(pcs),
-    )
-
-    try:
+    peer_by_pc.pop(pc, None)
+    peer_tracks.pop(peer_id, None)
+    log_event("peer_cleanup", peer_id, reason=reason)
+    if pc.connectionState != "closed":
         await pc.close()
-    except Exception as exc:
-        log_event("peer_cleanup_error", peer_id, error=str(exc))
 
 
-# Handle incoming DataChannel messages
-def handle_datachannel_message(
+async def handle_datachannel_message(
     peer_id: str,
     label: str,
-    message: str | bytes,
+    raw: str | bytes,
 ) -> None:
-    raw = (
-        message.decode("utf-8", errors="replace")
-        if isinstance(message, bytes)
-        else message
-    )
-
     try:
-        data = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        log_event(
-            "datachannel_invalid_json",
-            peer_id,
-            label=label,
-            raw_preview=str(raw)[:120],
-        )
-        return
-
-    if not isinstance(data, dict):
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        data = json.loads(text)
+    except Exception:
         log_event(
             "datachannel_invalid_payload",
             peer_id,
@@ -94,31 +53,31 @@ def handle_datachannel_message(
         )
         return
 
-    # Support both frontend key and action fields
-    action = data.get("key") or data.get("action")
+    if not isinstance(data, dict) or not isinstance(data.get("action"), str):
+        log_event(
+            "datachannel_invalid_payload",
+            peer_id,
+            label=label,
+            raw_preview=str(raw)[:120],
+        )
+        return
+
+    action = data["action"].strip()
+    pressed = data.get("pressed")
+    vector = data.get("vector")
     ts = data.get("ts")
 
-    if (
-        not isinstance(action, str)
-        or not action.strip()
-        or not isinstance(ts, (int, float))
-        or isinstance(ts, bool)
-    ):
-        log_event(
-            "datachannel_invalid_payload",
-            peer_id,
-            label=label,
-            raw_preview=str(raw)[:120],
-        )
-        return
+    track = peer_tracks.get(peer_id)
+    if track is not None:
+        await track.handle_action(action, pressed=pressed)
 
     log_event(
         "datachannel_action",
         peer_id,
         label=label,
-        action=action.strip(),
-        pressed=data.get("pressed"),
-        vector=data.get("vector"),
+        action=action,
+        pressed=pressed,
+        vector=vector,
         ts=ts,
     )
 
@@ -127,11 +86,11 @@ def handle_datachannel_message(
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     yield
-
     for pc in list(pcs):
+        peer_id = peer_by_pc.get(pc, "unknown")
         await cleanup_peer(
             pc,
-            peer_id="server",
+            peer_id=peer_id,
             reason="server_shutdown",
         )
 
@@ -168,6 +127,7 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
 
     pc = RTCPeerConnection()
     pcs.add(pc)
+    peer_by_pc[pc] = peer_id
 
     disconnect_task: asyncio.Task | None = None
 
@@ -211,21 +171,21 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
                     wait_for_recovery()
                 )
 
-                log_event(
-                    "disconnect_grace_started",
-                    peer_id,
-                    grace_period_seconds=5,
-                )
+            log_event(
+                "disconnect_grace_started",
+                peer_id,
+                grace_period_seconds=5,
+            )
 
         elif state == "connected":
             if disconnect_task is not None:
                 disconnect_task.cancel()
                 disconnect_task = None
 
-                log_event(
-                    "connection_recovered",
-                    peer_id,
-                )
+            log_event(
+                "connection_recovered",
+                peer_id,
+            )
 
     @pc.on("datachannel")
     def on_datachannel(channel) -> None:
@@ -245,10 +205,12 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
 
         @channel.on("message")
         def on_message(message: str | bytes) -> None:
-            handle_datachannel_message(
-                peer_id,
-                channel.label,
-                message,
+            asyncio.create_task(
+                handle_datachannel_message(
+                    peer_id,
+                    channel.label,
+                    message,
+                )
             )
 
     try:
@@ -259,7 +221,9 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
             )
         )
 
-        pc.addTrack(DummyWorldTrack())
+        track = PlayerWorldTrack()
+        peer_tracks[peer_id] = track
+        pc.addTrack(track)
 
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
