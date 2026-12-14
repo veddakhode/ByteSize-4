@@ -3,6 +3,18 @@ import { useWebRTC } from "./hooks/useWebRTC";
 import "./App.css";
 
 const ACTION_KEYS = new Set(["W", "A", "S", "D"]);
+const KEY_ALIASES = {
+  ARROWUP: "W",
+  ARROWDOWN: "S",
+  ARROWLEFT: "A",
+  ARROWRIGHT: "D",
+};
+
+function normalizeActionKey(rawKey) {
+  const upper = rawKey.toUpperCase();
+  if (ACTION_KEYS.has(upper)) return upper;
+  return KEY_ALIASES[upper] || null;
+}
 
 function computeActionVector(keys) {
   const x = (keys.has("D") ? 1 : 0) - (keys.has("A") ? 1 : 0);
@@ -40,33 +52,42 @@ export default function App() {
     return () => clearInterval(timer);
   }, [channelReady, sendPing]);
 
+  const triggerKey = (key, pressed) => {
+    setActiveKeys((prev) => {
+      if (pressed && prev.has(key)) return prev;
+      if (!pressed && !prev.has(key)) return prev;
+
+      const next = new Set(prev);
+      if (pressed) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+
+      const vector = computeActionVector(next);
+      const sent = sendAction({ key, pressed, vector });
+      const summary = `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`;
+      setLastAction(summary);
+      setActionLog((logs) => [
+        { id: `${Date.now()}-${Math.random()}`, text: summary },
+        ...logs.slice(0, 4),
+      ]);
+      return next;
+    });
+  };
+
   useEffect(() => {
     const handleKeyChange = (pressed) => (event) => {
       if (pressed && event.repeat) return;
-      const key = event.key.toUpperCase();
-      if (!ACTION_KEYS.has(key)) return;
+      const tag = event.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
 
-      setActiveKeys((prev) => {
-        if (pressed && prev.has(key)) return prev;
-        if (!pressed && !prev.has(key)) return prev;
-
-        const next = new Set(prev);
-        if (pressed) {
-          next.add(key);
-        } else {
-          next.delete(key);
-        }
-
-        const vector = computeActionVector(next);
-        const sent = sendAction({ key, pressed, vector });
-        const summary = `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`;
-        setLastAction(summary);
-        setActionLog((logs) => [
-          { id: `${Date.now()}-${Math.random()}`, text: summary },
-          ...logs.slice(0, 4),
-        ]);
-        return next;
-      });
+      const key = normalizeActionKey(event.key);
+      if (!key) return;
+      if (event.key.startsWith("Arrow")) {
+        event.preventDefault();
+      }
+      triggerKey(key, pressed);
     };
 
     const onKeyDown = handleKeyChange(true);
@@ -90,7 +111,11 @@ export default function App() {
         <h1>WorldForge Playground</h1>
         <div className="telemetry">
           <span className="metric-pill">FPS: {isConnected ? fps : "--"}</span>
-          <span className="metric-pill">
+          <span
+            className={`metric-pill ${
+              latencyMs !== null && latencyMs <= 15 ? "good" : ""
+            }`}
+          >
             RTT: {latencyMs !== null ? `${latencyMs}ms` : "--"}
           </span>
           <span className="metric-pill">ICE: {iceState}</span>
@@ -123,18 +148,28 @@ export default function App() {
       <section className="keypad-bar">
         <div className="wasd-grid" aria-label="WASD action controls">
           <div className="wasd-row">
-            <span className={`keycap ${activeKeys.has("W") ? "active" : ""}`}>
+            <button
+              type="button"
+              className={`keycap ${activeKeys.has("W") ? "active" : ""}`}
+              onPointerDown={() => triggerKey("W", true)}
+              onPointerUp={() => triggerKey("W", false)}
+              onPointerLeave={() => triggerKey("W", false)}
+            >
               W
-            </span>
+            </button>
           </div>
           <div className="wasd-row">
             {["A", "S", "D"].map((k) => (
-              <span
+              <button
                 key={k}
+                type="button"
                 className={`keycap ${activeKeys.has(k) ? "active" : ""}`}
+                onPointerDown={() => triggerKey(k, true)}
+                onPointerUp={() => triggerKey(k, false)}
+                onPointerLeave={() => triggerKey(k, false)}
               >
                 {k}
-              </span>
+              </button>
             ))}
           </div>
         </div>
@@ -176,7 +211,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 1 Day 5: Live action log + DataChannel RTT latency"}
+            : "Week 2 Day 6: WASD / Arrow keys + clickable D-pad (<15ms RTT target)"}
         </span>
       </footer>
     </main>
