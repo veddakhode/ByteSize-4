@@ -53,16 +53,21 @@ async def handle_datachannel_message(
         )
         return
 
-    if not isinstance(data, dict) or not isinstance(data.get("action"), str):
+    raw_action=data.get("action")
+    if not isinstance(raw_action, str) or not raw_action.strip():
+        key_val=data.get("key")
+        if data.get("type")=="action"and isinstance(key_val, str)and key_val.strip():
+            raw_action=key_val
+        else:
         log_event(
             "datachannel_invalid_payload",
-            peer_id,
-            label=label,
-            raw_preview=str(raw)[:120],
+             peer_id,
+             label=label,
+             raw_preview=str(raw)[:120],
         )
         return
 
-    action = data["action"].strip()
+    action = raw_action.strip().lower()
     pressed = data.get("pressed")
     vector = data.get("vector")
     ts = data.get("ts")
