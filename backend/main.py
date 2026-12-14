@@ -1,6 +1,5 @@
 """FastAPI + aiortc WebRTC signaling server for WorldForge."""
 
-import asyncio
 import json
 import logging
 import time
@@ -14,12 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from backend.video_track import DummyWorldTrack
+from backend.peer_recovery import PeerRecovery
 
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("worldforge.backend")
 
 pcs: set[RTCPeerConnection] = set()
+recoveries: dict[RTCPeerConnection, PeerRecovery] = {}
 
 
 class OfferPayload(BaseModel):
@@ -44,6 +45,8 @@ async def cleanup_peer(
     peer_id: str,
     reason: str,
 ) -> None:
+    recoveries.pop(pc, None)
+
     if pc not in pcs:
         return
 
@@ -154,6 +157,11 @@ async def lifespan(_: FastAPI):
     yield
 
     for pc in list(pcs):
+        recovery = recoveries.get(pc)
+
+        if recovery is not None:
+            await recovery.shutdown()
+
         await cleanup_peer(
             pc,
             peer_id="server",
@@ -194,23 +202,17 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
     pc = RTCPeerConnection()
     pcs.add(pc)
 
-    disconnect_task: asyncio.Task | None = None
+    recovery = PeerRecovery(
+        pc=pc,
+        peer_id=peer_id,
+        cleanup=cleanup_peer,
+        grace_period=5.0,
+    )
+    recoveries[pc] = recovery
 
-    # Wait five seconds before cleaning up a disconnected peer.
-    async def wait_for_recovery() -> None:
-        await asyncio.sleep(5)
-
-        if pc.connectionState == "disconnected" and pc in pcs:
-            await cleanup_peer(
-                pc,
-                peer_id,
-                reason="connectionState=disconnected_timeout",
-            )
-
+    # Monitor WebRTC connection state changes.
     @pc.on("connectionstatechange")
     async def on_connectionstatechange() -> None:
-        nonlocal disconnect_task
-
         state = pc.connectionState
 
         log_event(
@@ -219,23 +221,11 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
             state=state,
         )
 
-        if state in ("failed", "closed"):
-            if disconnect_task is not None:
-                disconnect_task.cancel()
-                disconnect_task = None
+        was_pending = recovery.pending
+        recovery.connection_changed(state)
 
-            await cleanup_peer(
-                pc,
-                peer_id,
-                reason=f"connectionState={state}",
-            )
-
-        elif state == "disconnected":
-            if disconnect_task is None or disconnect_task.done():
-                disconnect_task = asyncio.create_task(
-                    wait_for_recovery()
-                )
-
+        if state == "disconnected":
+            if not was_pending and recovery.pending:
                 log_event(
                     "disconnect_grace_started",
                     peer_id,
@@ -243,10 +233,7 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
                 )
 
         elif state == "connected":
-            if disconnect_task is not None:
-                disconnect_task.cancel()
-                disconnect_task = None
-
+            if was_pending:
                 log_event(
                     "connection_recovered",
                     peer_id,
@@ -297,8 +284,7 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
         }
 
     except Exception:
-        if disconnect_task is not None:
-            disconnect_task.cancel()
+        await recovery.shutdown()
 
         await cleanup_peer(
             pc,
