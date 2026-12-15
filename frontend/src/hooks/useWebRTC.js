@@ -16,6 +16,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
   const [iceState, setIceState] = useState("new");
   const [channelReady, setChannelReady] = useState(false);
   const [fps, setFps] = useState(0);
+  const [latencyMs, setLatencyMs] = useState(null);
   const [error, setError] = useState("");
 
   const stopStream = useCallback(() => {
@@ -36,6 +37,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
     }
     fpsCounterRef.current = { frames: 0, lastSample: performance.now() };
     setFps(0);
+    setLatencyMs(null);
     setChannelReady(false);
     setIceState("closed");
     setStatus("disconnected");
@@ -80,6 +82,16 @@ export function useWebRTC({ canvasRef, videoRef }) {
       });
       channel.onopen = () => setChannelReady(true);
       channel.onclose = () => setChannelReady(false);
+      channel.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg?.type === "pong" && typeof msg.ts === "number") {
+            setLatencyMs(Math.max(0, Math.round(performance.now() - msg.ts)));
+          }
+        } catch {
+          // Ignore non-JSON messages
+        }
+      };
       channelRef.current = channel;
       pc.addTransceiver("video", { direction: "recvonly" });
 
@@ -142,14 +154,28 @@ export function useWebRTC({ canvasRef, videoRef }) {
     return true;
   }, []);
 
+  const sendPing = useCallback(() => {
+    const channel = channelRef.current;
+    if (!channel || channel.readyState !== "open") return false;
+    channel.send(JSON.stringify({ type: "ping", ts: performance.now() }));
+    return true;
+  }, []);
+
+  const resetWorld = useCallback(() => {
+    return sendAction({ key: "RESET", pressed: true, vector: [0, 0] });
+  }, [sendAction]);
+
   return {
     status,
     iceState,
     channelReady,
     fps,
+    latencyMs,
     error,
     connect,
     disconnect: stopStream,
     sendAction,
+    sendPing,
+    resetWorld,
   };
 }
