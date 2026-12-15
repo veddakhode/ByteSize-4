@@ -1,5 +1,3 @@
-"""FastAPI + aiortc WebRTC signaling server for WorldForge."""
-
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -43,12 +41,17 @@ async def handle_datachannel_message(
     label: str,
     raw: str | bytes,
 ) -> None:
+    raw_text = (
+        raw.decode("utf-8", errors="replace")
+        if isinstance(raw, bytes)
+        else raw
+    )
+
     try:
-        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-        data = json.loads(text)
-    except Exception:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
         log_event(
-            "datachannel_invalid_payload",
+            "datachannel_invalid_json",
             peer_id,
             label=label,
             raw_preview=str(raw)[:120],
@@ -64,20 +67,25 @@ async def handle_datachannel_message(
         )
         return
 
-    raw_action = data.get("action")
-    if not isinstance(raw_action, str) or not raw_action.strip():
-        key_val = data.get("key")
-        if data.get("type") == "action" and isinstance(key_val, str) and key_val.strip():
-            raw_action = key_val
-        else:
-            log_event(
-                "datachannel_invalid_payload",
-                peer_id,
-                label=label,
-                raw_preview=str(raw)[:120],
-            )
-            return
+    # Support both frontend key and action fields
+    action = data.get("key") or data.get("action")
+    ts = data.get("ts")
 
+    if (
+        not isinstance(action, str)
+        or not action.strip()
+        or not isinstance(ts, (int, float))
+        or isinstance(ts, bool)
+    ):
+        log_event(
+            "datachannel_invalid_payload",
+            peer_id,
+            label=label,
+            raw_preview=str(raw)[:120],
+        )
+        return
+
+    raw_action=data.get("action")or data.get("key")or ""
     action = raw_action.strip().lower()
     pressed = data.get("pressed")
     vector = data.get("vector")
@@ -145,10 +153,6 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
     pcs.add(pc)
     peer_by_pc[pc] = peer_id
 
-    track = PlayerWorldTrack()
-    peer_tracks[peer_id] = track
-    pc.addTrack(track)
-
     disconnect_task: asyncio.Task | None = None
 
     # Wait five seconds before cleaning up a disconnected peer
@@ -182,19 +186,19 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
         elif state == "disconnected":
             if disconnect_task is None or disconnect_task.done():
                 disconnect_task = asyncio.create_task(wait_for_recovery())
-            log_event(
-                "disconnect_grace_started",
-                peer_id,
-                grace_period_seconds=5,
-            )
+
+                log_event(
+                    "disconnect_grace_started",
+                    peer_id,
+                    grace_period_seconds=5,
+                )
+
         elif state == "connected":
             if disconnect_task is not None:
                 disconnect_task.cancel()
                 disconnect_task = None
-            log_event(
-                "connection_recovered",
-                peer_id,
-            )
+
+                log_event("connection_recovered", peer_id, )
 
     @pc.on("datachannel")
     def on_datachannel(channel) -> None:
@@ -229,14 +233,24 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
                 type=payload.type,
             )
         )
+
+        pc.addTrack(PlayerWorldTrack())
+
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
     except Exception:
         await cleanup_peer(pc, peer_id, reason="offer_negotiation_failed")
         raise
 
-    return {
-        "sdp": pc.localDescription.sdp,
-        "type": pc.localDescription.type,
-        "peer_id": peer_id,
-    }
+        return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type }
+
+    except Exception:
+        if disconnect_task is not None:
+            disconnect_task.cancel()
+
+        await cleanup_peer(
+            pc,
+            peer_id,
+            reason="offer_processing_error",
+        )
+        raise
