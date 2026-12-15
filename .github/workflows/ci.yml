@@ -1,0 +1,85 @@
+name: WorldForge CI & Infotact Checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  backend-check:
+    name: Backend Python Syntax Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check Python syntax
+        run: |
+          python -m py_compile backend/main.py backend/video_track.py
+
+  frontend-check:
+    name: Frontend Vite Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install and build frontend
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+
+  ml-and-repo-hygiene:
+    name: ML Notebook & Infotact Commit Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Validate notebooks and folder structure
+        run: |
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+
+          bad_dirs = [p for p in Path(".").iterdir() if p.is_dir() and "pipiline" in p.name.lower()]
+          if bad_dirs:
+              raise SystemExit(f"Typo directory found: {bad_dirs}. Use ml_pipeline/ instead.")
+
+          for nb in Path(".").rglob("*.ipynb"):
+              if "node_modules" in nb.parts or ".git" in nb.parts:
+                  continue
+              if nb.parts[0] != "ml_pipeline":
+                  raise SystemExit(f"Notebook {nb} must be placed inside ml_pipeline/.")
+              if " (1)" in nb.name or nb.name.endswith(".ipynb.ipynb"):
+                  raise SystemExit(f"Duplicate/malformed notebook filename: {nb}")
+              with nb.open("r", encoding="utf-8") as f:
+                  json.load(f)
+              print(f"OK: {nb}")
+          EOF
+      - name: Check Infotact 50+ changed characters rule
+        run: |
+          python - <<'EOF'
+          import subprocess
+
+          diff = subprocess.check_output(
+              ["git", "diff", "HEAD~1", "HEAD", "--unified=0"],
+              text=True,
+              errors="replace",
+          )
+          changed_chars = sum(
+              len(line) - 1
+              for line in diff.splitlines()
+              if (line.startswith("+") or line.startswith("-"))
+              and not line.startswith("+++")
+              and not line.startswith("---")
+          )
+          print(f"Changed characters in latest commit: {changed_chars}")
+          if changed_chars < 50:
+              print("::warning::Latest commit has fewer than 50 changed characters. Infotact requires 50+ changed characters to count as a valid commit day.")
+          EOF
