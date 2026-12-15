@@ -17,6 +17,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
   const [channelReady, setChannelReady] = useState(false);
   const [fps, setFps] = useState(0);
   const [latencyMs, setLatencyMs] = useState(null);
+  const [backendOnline, setBackendOnline] = useState(null);
   const [error, setError] = useState("");
 
   const stopStream = useCallback(() => {
@@ -43,7 +44,21 @@ export function useWebRTC({ canvasRef, videoRef }) {
     setStatus("disconnected");
   }, [videoRef]);
 
-  useEffect(() => stopStream, [stopStream]);
+  const checkBackendHealth = useCallback(async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/health`);
+      setBackendOnline(res.ok);
+      return res.ok;
+    } catch {
+      setBackendOnline(false);
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    checkBackendHealth();
+    return stopStream;
+  }, [checkBackendHealth, stopStream]);
 
   const drawLoop = useCallback(() => {
     const video = videoRef.current;
@@ -171,11 +186,13 @@ export function useWebRTC({ canvasRef, videoRef }) {
     channelReady,
     fps,
     latencyMs,
+    backendOnline,
     error,
     connect,
     disconnect: stopStream,
     sendAction,
     sendPing,
     resetWorld,
+    checkBackendHealth,
   };
 }
