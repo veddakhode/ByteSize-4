@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: ["main"]
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   backend-check:
     name: Backend Python Syntax Check
@@ -35,12 +39,10 @@ jobs:
           npm run build --prefix frontend
 
   ml-and-repo-hygiene:
-    name: ML Notebook & Infotact Commit Check
+    name: ML Notebook & Repo Hygiene
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
       - name: Validate notebooks and folder structure
         run: |
           python - <<'EOF'
@@ -62,24 +64,114 @@ jobs:
                   json.load(f)
               print(f"OK: {nb}")
           EOF
-      - name: Check Infotact 50+ changed characters rule
+
+  infotact-alignment-audit:
+    name: Infotact Commit & Task Alignment Audit
+    runs-on: ubuntu-latest
+    needs: [backend-check, frontend-check, ml-and-repo-hygiene]
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Audit branch, module alignment, and 50+ char rule
+        id: audit
         run: |
           python - <<'EOF'
+          import os
           import subprocess
+          from pathlib import Path
 
-          diff = subprocess.check_output(
+          branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME", "")
+          expected_folders = {
+              "feat/frontend-ui": "frontend/",
+              "feat/simhadri-backend": "backend/",
+              "feature/backend": "backend/",
+              "feature/aswini": "ml_pipeline/",
+          }
+
+          diff_files = subprocess.check_output(
+              ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
+              text=True,
+              errors="replace",
+          ).splitlines()
+
+          diff_text = subprocess.check_output(
               ["git", "diff", "HEAD~1", "HEAD", "--unified=0"],
               text=True,
               errors="replace",
           )
           changed_chars = sum(
               len(line) - 1
-              for line in diff.splitlines()
+              for line in diff_text.splitlines()
               if (line.startswith("+") or line.startswith("-"))
               and not line.startswith("+++")
               and not line.startswith("---")
           )
-          print(f"Changed characters in latest commit: {changed_chars}")
-          if changed_chars < 50:
-              print("::warning::Latest commit has fewer than 50 changed characters. Infotact requires 50+ changed characters to count as a valid commit day.")
+
+          branch_ok = branch in expected_folders or branch == "main"
+          expected_prefix = expected_folders.get(branch)
+          if expected_prefix:
+              module_ok = any(f.startswith(expected_prefix) for f in diff_files)
+          else:
+              module_ok = True
+
+          chars_ok = changed_chars >= 50
+
+          lines = [
+              f"### WorldForge Auto-Audit (`{branch}`)",
+              "",
+              f"- **Branch Check:** {'✅ Assigned branch' if branch_ok else '⚠️ Unrecognized branch (use your assigned Infotact branch)'}",
+              f"- **Module Alignment:** {'✅ Touched `' + expected_prefix + '`' if (expected_prefix and module_ok) else ('✅ Main branch' if not expected_prefix else '⚠️ Expected changes in `' + expected_prefix + '`')}",
+              f"- **Infotact 50+ Chars:** {'✅' if chars_ok else '❌'} `{changed_chars}` changed characters (minimum 50)",
+              "- **Backend Syntax:** `${{ needs.backend-check.result }}`",
+              "- **Frontend Build:** `${{ needs.frontend-check.result }}`",
+              "- **ML & Hygiene:** `${{ needs.ml-and-repo-hygiene.result }}`",
+              "",
+              f"**Changed files:** {', '.join(f'`{f}`' for f in diff_files) or 'None'}",
+          ]
+          report = "\n".join(lines)
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              Path(summary_path).write_text(report + "\n", encoding="utf-8")
+
+          out_path = os.environ.get("GITHUB_OUTPUT")
+          if out_path:
+              with open(out_path, "a", encoding="utf-8") as f:
+                  f.write("report<<EOF\n" + report + "\nEOF\n")
+
+          if not chars_ok:
+              print("::warning::Commit has fewer than 50 changed characters.")
           EOF
+
+      - name: Post audit report on Pull Request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = `${{ steps.audit.outputs.report }}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c =>
+              c.user.type === 'Bot' && c.body.includes('WorldForge Auto-Audit')
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
