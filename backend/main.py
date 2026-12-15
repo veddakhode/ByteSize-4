@@ -1,5 +1,5 @@
-import asyncio
 from contextlib import asynccontextmanager
+import asyncio
 import json
 from typing import Any
 import uuid
@@ -48,13 +48,13 @@ async def handle_datachannel_message(
     )
 
     try:
-        data = json.loads(raw)
+        data = json.loads(raw_text)
     except (json.JSONDecodeError, TypeError):
         log_event(
             "datachannel_invalid_json",
             peer_id,
             label=label,
-            raw_preview=str(raw)[:120],
+            raw_preview=raw_text[:120],
         )
         return
 
@@ -63,14 +63,28 @@ async def handle_datachannel_message(
             "datachannel_invalid_payload",
             peer_id,
             label=label,
-            raw_preview=str(raw)[:120],
+            raw_preview=raw_text[:120],
         )
+        return
+
+    raw_cmd = data.get("action") or data.get("key") or data.get("type")
+    cmd = raw_cmd.strip().lower() if isinstance(raw_cmd, str) else ""
+    ts = data.get("ts")
+
+    if cmd == "reset":
+        track = peer_tracks.get(peer_id)
+        if track is not None:
+            await track.reset()
+        log_event(
+            "datachannel_reset",
+            peer_id,
+            label=label,
+            ts=ts,
+         )
         return
 
     # Support both frontend key and action fields
     action = data.get("key") or data.get("action")
-    ts = data.get("ts")
-
     if (
         not isinstance(action, str)
         or not action.strip()
@@ -81,15 +95,13 @@ async def handle_datachannel_message(
             "datachannel_invalid_payload",
             peer_id,
             label=label,
-            raw_preview=str(raw)[:120],
+            raw_preview=raw_text[:120],
         )
         return
 
-    raw_action=data.get("action")or data.get("key")or ""
-    action = raw_action.strip().lower()
+    action = action.strip().lower()
     pressed = data.get("pressed")
     vector = data.get("vector")
-    ts = data.get("ts")
 
     track = peer_tracks.get(peer_id)
     if track is not None:
@@ -186,19 +198,16 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
         elif state == "disconnected":
             if disconnect_task is None or disconnect_task.done():
                 disconnect_task = asyncio.create_task(wait_for_recovery())
-
                 log_event(
                     "disconnect_grace_started",
                     peer_id,
                     grace_period_seconds=5,
                 )
-
         elif state == "connected":
             if disconnect_task is not None:
                 disconnect_task.cancel()
                 disconnect_task = None
-
-                log_event("connection_recovered", peer_id, )
+            log_event("connection_recovered", peer_id)
 
     @pc.on("datachannel")
     def on_datachannel(channel) -> None:
@@ -234,7 +243,9 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
             )
         )
 
-        pc.addTrack(PlayerWorldTrack())
+        track = PlayerWorldTrack()
+        peer_tracks[peer_id] = track
+        pc.addTrack(track)
 
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
@@ -242,15 +253,4 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
         await cleanup_peer(pc, peer_id, reason="offer_negotiation_failed")
         raise
 
-        return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type }
-
-    except Exception:
-        if disconnect_task is not None:
-            disconnect_task.cancel()
-
-        await cleanup_peer(
-            pc,
-            peer_id,
-            reason="offer_processing_error",
-        )
-        raise
+    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
