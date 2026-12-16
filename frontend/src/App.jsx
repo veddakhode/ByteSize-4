@@ -46,6 +46,8 @@ export default function App() {
   } = useWebRTC({ canvasRef, videoRef });
 
   const isConnected = status === "connected";
+  const activeVector = computeActionVector(activeKeys);
+  const isHolding = activeKeys.size > 0;
 
   useEffect(() => {
     if (!channelReady) return;
@@ -171,31 +173,41 @@ export default function App() {
       </section>
 
       <section className="keypad-bar">
-        <div className="wasd-grid" aria-label="WASD action controls">
-          <div className="wasd-row">
-            <button
-              type="button"
-              className={`keycap ${activeKeys.has("W") ? "active" : ""}`}
-              onPointerDown={() => triggerKey("W", true)}
-              onPointerUp={() => triggerKey("W", false)}
-              onPointerLeave={() => triggerKey("W", false)}
-            >
-              W
-            </button>
-          </div>
-          <div className="wasd-row">
-            {["A", "S", "D"].map((k) => (
+        <div className="keypad-left">
+          <div className="wasd-grid" aria-label="WASD action controls">
+            <div className="wasd-row">
               <button
-                key={k}
                 type="button"
-                className={`keycap ${activeKeys.has(k) ? "active" : ""}`}
-                onPointerDown={() => triggerKey(k, true)}
-                onPointerUp={() => triggerKey(k, false)}
-                onPointerLeave={() => triggerKey(k, false)}
+                className={`keycap ${activeKeys.has("W") ? "active" : ""}`}
+                onPointerDown={() => triggerKey("W", true)}
+                onPointerUp={() => triggerKey("W", false)}
+                onPointerLeave={() => triggerKey("W", false)}
               >
-                {k}
+                W
               </button>
-            ))}
+            </div>
+            <div className="wasd-row">
+              {["A", "S", "D"].map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`keycap ${activeKeys.has(k) ? "active" : ""}`}
+                  onPointerDown={() => triggerKey(k, true)}
+                  onPointerUp={() => triggerKey(k, false)}
+                  onPointerLeave={() => triggerKey(k, false)}
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="control-legend">
+            <span className={`hold-pill ${isHolding ? "holding" : ""}`}>
+              {isHolding
+                ? `HOLDING [${activeVector[0]}, ${activeVector[1]}]`
+                : "IDLE [0, 0]"}
+            </span>
+            <span className="legend-text">W/A/S/D or Arrow keys</span>
           </div>
         </div>
         <div className="action-readout">
@@ -250,7 +262,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 7: Backend health probe, idle overlay & action log clear"}
+            : "Week 2 Day 8: Action-hold vector indicator & shortcut legend"}
         </span>
       </footer>
     </main>
