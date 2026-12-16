@@ -35,12 +35,14 @@ export default function App() {
     channelReady,
     fps,
     latencyMs,
+    backendOnline,
     error,
     connect,
     disconnect,
     sendAction,
     sendPing,
     resetWorld,
+    checkBackendHealth,
   } = useWebRTC({ canvasRef, videoRef });
 
   const isConnected = status === "connected";
@@ -110,6 +112,21 @@ export default function App() {
       <header className="header">
         <h1>WorldForge Playground</h1>
         <div className="telemetry">
+          <span
+            className={`metric-pill ${
+              backendOnline === true ? "good" : backendOnline === false ? "warn" : ""
+            }`}
+            onClick={checkBackendHealth}
+            title="Click to re-check backend /health"
+            style={{ cursor: "pointer" }}
+          >
+            API:{" "}
+            {backendOnline === null
+              ? "..."
+              : backendOnline
+              ? "online"
+              : "offline"}
+          </span>
           <span className="metric-pill">FPS: {isConnected ? fps : "--"}</span>
           <span
             className={`metric-pill ${
@@ -136,11 +153,19 @@ export default function App() {
           height={240}
           className="world-canvas"
         />
-        {isConnected && (
+        {isConnected ? (
           <div className="hud-overlay">
             <span>{fps} FPS</span>
             <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
             <span>320×240</span>
+          </div>
+        ) : (
+          <div className="canvas-placeholder">
+            <p>
+              {status === "connecting"
+                ? "Negotiating WebRTC session..."
+                : "Click Connect Stream to launch WorldForge"}
+            </p>
           </div>
         )}
       </section>
@@ -174,7 +199,21 @@ export default function App() {
           </div>
         </div>
         <div className="action-readout">
-          <span className="action-label">Last Action</span>
+          <div className="action-header">
+            <span className="action-label">Last Action</span>
+            {actionLog.length > 0 && (
+              <button
+                type="button"
+                className="clear-log-btn"
+                onClick={() => {
+                  setActionLog([]);
+                  setLastAction("idle");
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
           <code className="action-value">{lastAction}</code>
           {actionLog.length > 0 && (
             <ul className="action-log" aria-label="Recent actions">
@@ -211,7 +250,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 6: WASD / Arrow keys + clickable D-pad (<15ms RTT target)"}
+            : "Week 2 Day 7: Backend health probe, idle overlay & action log clear"}
         </span>
       </footer>
     </main>

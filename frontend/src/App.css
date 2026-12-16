@@ -43,6 +43,11 @@
   color: #6ee7b7;
 }
 
+.metric-pill.warn {
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+
 .status-badge {
   font-size: 0.8rem;
   padding: 4px 10px;
@@ -89,6 +94,18 @@
   font-size: 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #e2e8f0;
+  pointer-events: none;
+}
+
+.canvas-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 7, 18, 0.55);
+  color: #94a3b8;
+  font-size: 0.9rem;
   pointer-events: none;
 }
 
@@ -156,6 +173,27 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+}
+
+.action-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clear-log-btn {
+  background: transparent;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  color: #94a3b8;
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.clear-log-btn:hover {
+  color: #e2e8f0;
+  border-color: #64748b;
 }
 
 .action-label {
