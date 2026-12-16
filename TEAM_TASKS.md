@@ -4,7 +4,7 @@ Check your branch's section below every day before starting work.
 **Infotact Rules Reminder:**
 - Push at least **1 meaningful commit (50+ changed characters)** every day on **your own assigned branch**.
 - Never push directly to `main` — open a Pull Request when your feature is ready.
-- Wait for green **GitHub Actions CI** checks before requesting a merge.
+- Wait for green **WorldForge CI & Infotact Checks** before requesting a merge.
 
 ---
 
@@ -16,20 +16,18 @@ Check your branch's section below every day before starting work.
 
 ---
 
-## Week 1 Wrap-Up & Week 2 Kickoff
+## Week 2 — Action Control, DiT Training & Mid-Review Prep (Dec 16 – Dec 22)
 
-### Dec 14 (Day 6)
-- **Ved (`feat/frontend-ui`):** Arrow-key mapping, clickable D-pad controls, `<15ms` RTT target indicator. *(Done)*
-- **Simhadri (`feat/simhadri-backend`):** Add 3–5s `disconnected` recovery grace period in `backend/main.py` before peer cleanup.
-- **Indhu (`feature/backend`):** Add `reset()` method to `WorldTrack` in `backend/video_track.py` and wire `"RESET"` in `backend/main.py`.
-- **Aswini (`feature/aswini`):** VAE latent decoding & reconstruction validation in `ml_pipeline/WorldForge_ML_Pipeline_ipynb.ipynb`. *(Done)*
+### Dec 16 (Day 8 — Today)
+- **Ved (`feat/frontend-ui`):** Update `TEAM_TASKS.md` + add live keyboard shortcut legend / action-hold indicator in `frontend/` for smooth `W/A/S/D` control testing.
+- **Simhadri (`feat/simhadri-backend`):** Add `/stats` endpoint (active peer count, ICE/DataChannel status) in `backend/main.py` so frontend/monitoring can inspect backend health.
+- **Indhu (`feature/backend`):** Add a `GET /actions/schema` or `WorldTrack` state snapshot helper in `backend/video_track.py` (position, last action, frame count) for Mid-Review debugging.
+- **Aswini (`feature/aswini`):** Run a **smoke training loop** (few epochs on Colab T4) for `ActionConditionedDiT` in `ml_pipeline/` and log training loss + sample predicted latent shape.
 
-### Dec 15 (Day 7 — Last Day of Week 1 on Infotact)
-- **Ved (`feat/frontend-ui`):** End-to-end WebRTC + DataChannel integration check + submit **Week 1 Write-up** on Infotact.
-- **Simhadri (`feat/simhadri-backend`):** Add `/stats` or health telemetry (active peer count) in `backend/main.py` + open PR.
-- **Indhu (`feature/backend`):** Add unit/smoke test script for `WorldTrack` actions & `reset()` + open PR.
-- **Aswini (`feature/aswini`):** Start **Action-Conditioned DiT** model skeleton notebook in `ml_pipeline/` (or add DiT conditioning blocks) for Week 2.
+### Dec 17 – Dec 19 (Days 9–11 — Mid-Review Controllability & Coherence)
+- **Frontend & Backend:** End-to-end test of `<15ms` DataChannel latency with `W/A/S/D` + `RESET` + `/stats`, and prepare side-by-side frame capture hooks.
+- **ML Pipeline:** Train `ActionConditionedDiT` on Atari/maze latents on Colab T4; verify **Controllability Audit** (`A` vs `D` deterministic shift) and **30-frame autoregressive coherence**.
 
-### Dec 16 – Dec 22 (Week 2 — Mid-Review Prep)
-- **Frontend & Backend:** Verify `<15ms` DataChannel latency with live `W/A/S/D` movement and prepare Mid-Review demo.
-- **ML Pipeline:** Train compact Action-Conditioned DiT on Colab/Kaggle free T4 GPU; verify `A` vs `D` controllability and 30-frame coherence.
+### Dec 20 – Dec 22 (Mid-Review Window)
+- Verify every member has **10+ distinct green commit days** on their own branch in Infotact.
+- Save **Week 2 Write-up** on Infotact and present the Mid-Review demo.
