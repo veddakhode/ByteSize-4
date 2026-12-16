@@ -24,6 +24,7 @@ pcs: set[RTCPeerConnection] = set()
 peer_tracks: dict[str, PlayerWorldTrack] = {}
 peer_by_pc: dict[RTCPeerConnection, str] = {}
 recoveries: dict[RTCPeerConnection, PeerRecovery] = {}
+peer_channels: dict[str, list[Any]] = {}
 
 
 class OfferPayload(BaseModel):
@@ -59,6 +60,7 @@ async def cleanup_peer(
     pcs.discard(pc)
     peer_by_pc.pop(pc, None)
     peer_tracks.pop(peer_id, None)
+    peer_channels.pop(peer_id, None)
 
     log_event(
         "peer_cleanup",
@@ -191,9 +193,67 @@ async def health():
 
 @app.get("/stats")
 async def stats():
-    """Return basic backend peer telemetry."""
+    """Return backend health and WebRTC peer telemetry."""
+    peers = []
+
+    for pc in pcs:
+        peer_id = peer_by_pc.get(pc, "unknown")
+        channels = peer_channels.get(peer_id, [])
+
+        datachannels = [
+            {
+                "label": channel.label,
+                "state": channel.readyState,
+            }
+            for channel in channels
+        ]
+
+        open_channels = sum(
+            1
+            for channel in channels
+            if channel.readyState == "open"
+        )
+
+        if not channels:
+            datachannel_status = "not_created"
+        elif open_channels > 0:
+            datachannel_status = "open"
+        elif any(
+            channel.readyState == "connecting"
+            for channel in channels
+        ):
+            datachannel_status = "connecting"
+        elif any(
+            channel.readyState == "closing"
+            for channel in channels
+        ):
+            datachannel_status = "closing"
+        elif all(
+            channel.readyState == "closed"
+            for channel in channels
+        ):
+            datachannel_status = "closed"
+        else:
+            datachannel_status = "unknown"
+
+        peers.append({
+            "peer_id": peer_id,
+            "connection_state": pc.connectionState,
+            "ice_connection_state": pc.iceConnectionState,
+            "datachannel_status": datachannel_status,
+            "datachannels": datachannels,
+        })
+
     return {
+        "status": "ok",
         "active_peers": len(pcs),
+        "open_datachannels": sum(
+            1
+            for peer in peers
+            for channel in peer["datachannels"]
+            if channel["state"] == "open"
+        ),
+        "peers": peers,
     }
 
 
@@ -243,6 +303,8 @@ async def offer(payload: OfferPayload):
 
     @pc.on("datachannel")
     def on_datachannel(channel):
+        peer_channels.setdefault(peer_id, []).append(channel)
+
         log_event(
             "datachannel_opened",
             peer_id,
