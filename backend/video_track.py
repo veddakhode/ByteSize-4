@@ -18,6 +18,9 @@ class WorldTrack(VideoStreamTrack):
         self.fps = fps
         self._pts = 0
 
+    async def reset(self)->None:
+        self._pts=0
+
     async def recv(self) -> VideoFrame:
         await asyncio.sleep(1 / self.fps)
         frame_bgr = np.zeros((self.height, self.width, 3), dtype=np.uint8)
@@ -73,6 +76,14 @@ class PlayerWorldTrack(WorldTrack):
             self.x = min(max(0, self.x + dx), max_x)
             self.y = min(max(0, self.y + dy), max_y)
             return self.x, self.y
+        
+    async def reset(self) -> tuple[int, int]:
+        """Reset tracking state and recenter the square safely."""
+        async with self._lock:
+            self._pts = 0
+            self.x = max(0, (self.width - self.square_size) // 2)
+            self.y = max(0, (self.height - self.square_size) // 2)
+            return self.x, self.y
 
     async def recv(self) -> VideoFrame:
         frame = await super().recv()
@@ -81,8 +92,8 @@ class PlayerWorldTrack(WorldTrack):
         async with self._lock:
             h, w = img.shape[:2]
             self.height, self.width = h, w
-            max_x = max(0, w - self.square_size)
-            max_y = max(0, h - self.square_size)
+            max_x = max(0, self.width - self.square_size)
+            max_y = max(0, self.height - self.square_size)
             self.x = min(max(0, self.x), max_x)
             self.y = min(max(0, self.y), max_y)
 
