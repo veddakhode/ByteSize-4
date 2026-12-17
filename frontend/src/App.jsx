@@ -109,6 +109,15 @@ export default function App() {
     };
   }, [sendAction]);
 
+  const captureFrame = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const link = document.createElement("a");
+    link.download = `worldforge-frame-${Date.now()}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  };
+
   return (
     <main className="app">
       <header className="header">
@@ -250,6 +259,14 @@ export default function App() {
           )}
           <button
             className="btn secondary"
+            onClick={captureFrame}
+            disabled={!isConnected}
+            title="Download current canvas frame as PNG for Mid-Review audit"
+          >
+            Capture Frame
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => {
               resetWorld();
               setLastAction("RESET [0, 0]");
@@ -262,7 +279,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 8: Action-hold vector indicator & shortcut legend"}
+            : "Week 2 Day 9: Capture Frame (PNG) for Mid-Review controllability audit"}
         </span>
       </footer>
     </main>
