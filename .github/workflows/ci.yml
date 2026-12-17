@@ -149,29 +149,35 @@ jobs:
       - name: Post audit report on Pull Request
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
+        env:
+          AUDIT_REPORT: ${{ steps.audit.outputs.report }}
         with:
           script: |
-            const body = `${{ steps.audit.outputs.report }}`;
+            const body = process.env.AUDIT_REPORT || 'Audit report not available';
+
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
             });
-            const existing = comments.find(c =>
-              c.user.type === 'Bot' && c.body.includes('WorldForge Auto-Audit')
+
+            const existing = comments.find(comment =>
+              comment.user.type === 'Bot' &&
+              comment.body.includes('WorldForge Auto-Audit')
             );
+
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 comment_id: existing.id,
-                body,
+                body: body,
               });
             } else {
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body,
+                body: body,
               });
             }

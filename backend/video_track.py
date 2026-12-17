@@ -76,7 +76,7 @@ class PlayerWorldTrack(WorldTrack):
             self.x = min(max(0, self.x + dx), max_x)
             self.y = min(max(0, self.y + dy), max_y)
             return self.x, self.y
-        
+
     async def reset(self) -> tuple[int, int]:
         """Reset tracking state and recenter the square safely."""
         async with self._lock:

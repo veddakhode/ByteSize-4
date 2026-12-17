@@ -1,16 +1,35 @@
-from contextlib import asynccontextmanager
+"""FastAPI + aiortc WebRTC signaling server for WorldForge."""
+
 import asyncio
+import inspect
 import json
-from typing import Any
+import logging
+import time
 import uuid
+from contextlib import asynccontextmanager
+from typing import Any
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-# Use `from video_track import PlayerWorldTrack` if running uvicorn from `backend/`
+from backend.peer_recovery import PeerRecovery
 from backend.video_track import PlayerWorldTrack
+
+
+# --------------------------------------------------
+# Logging and peer storage
+# --------------------------------------------------
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("worldforge.backend")
+
+pcs: set[RTCPeerConnection] = set()
+peer_tracks: dict[str, PlayerWorldTrack] = {}
+peer_by_pc: dict[RTCPeerConnection, str] = {}
+recoveries: dict[RTCPeerConnection, PeerRecovery] = {}
+peer_channels: dict[str, list[Any]] = {}
 
 
 class OfferPayload(BaseModel):
@@ -18,43 +37,85 @@ class OfferPayload(BaseModel):
     type: str
 
 
-pcs: set[RTCPeerConnection] = set()
-peer_tracks: dict[str, PlayerWorldTrack] = {}
-peer_by_pc: dict[RTCPeerConnection, str] = {}
+def log_event(
+    event: str,
+    peer_id: str | None = None,
+    **fields: Any,
+) -> None:
+    """Write structured backend event logs."""
+    payload = {
+        "event": event,
+        "peer_id": peer_id,
+        "ts_ms": round(time.time() * 1000, 2),
+        **fields,
+    }
+    logger.info(json.dumps(payload))
 
 
-def log_event(event_name: str, peer_id: str | None = None, **kwargs: Any) -> None:
-    print({"event": event_name, "peer_id": peer_id, **kwargs})
+# --------------------------------------------------
+# Peer cleanup
+# --------------------------------------------------
 
+async def cleanup_peer(
+    pc: RTCPeerConnection,
+    peer_id: str,
+    reason: str,
+) -> None:
+    """Remove a peer and close its connection safely."""
 
-async def cleanup_peer(pc: RTCPeerConnection, peer_id: str, reason: str) -> None:
+    if pc not in pcs:
+        return
+
+    recoveries.pop(pc, None)
     pcs.discard(pc)
     peer_by_pc.pop(pc, None)
     peer_tracks.pop(peer_id, None)
-    log_event("peer_cleanup", peer_id, reason=reason)
-    if pc.connectionState != "closed":
-        await pc.close()
+    peer_channels.pop(peer_id, None)
 
+    log_event(
+        "peer_cleanup",
+        peer_id,
+        reason=reason,
+        remaining_peers=len(pcs),
+    )
+
+    try:
+        await pc.close()
+    except Exception as exc:
+        log_event(
+            "peer_cleanup_error",
+            peer_id,
+            error=str(exc),
+        )
+
+
+# --------------------------------------------------
+# DataChannel message handling
+# --------------------------------------------------
 
 async def handle_datachannel_message(
     peer_id: str,
     label: str,
-    raw: str | bytes,
+    message: str | bytes,
+    channel: Any | None = None,
 ) -> None:
-    raw_text = (
-        raw.decode("utf-8", errors="replace")
-        if isinstance(raw, bytes)
-        else raw
+    """Handle ping, reset and player movement messages."""
+
+    # Convert bytes to text when necessary.
+    raw = (
+        message.decode("utf-8", errors="replace")
+        if isinstance(message, bytes)
+        else message
     )
 
+    # Parse JSON.
     try:
-        data = json.loads(raw_text)
+        data = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
         log_event(
             "datachannel_invalid_json",
             peer_id,
             label=label,
-            raw_preview=raw_text[:120],
         )
         return
 
@@ -63,54 +124,142 @@ async def handle_datachannel_message(
             "datachannel_invalid_payload",
             peer_id,
             label=label,
-            raw_preview=raw_text[:120],
         )
         return
 
-    raw_cmd = data.get("action") or data.get("key") or data.get("type")
-    cmd = raw_cmd.strip().lower() if isinstance(raw_cmd, str) else ""
+    # --------------------------------------------------
+    # Ping / Pong
+    # --------------------------------------------------
+
+    if data.get("type") == "ping":
+        ts = data.get("ts")
+
+        if (
+            isinstance(ts, (int, float))
+            and not isinstance(ts, bool)
+            and channel is not None
+            and channel.readyState == "open"
+        ):
+            channel.send(
+                json.dumps({
+                    "type": "pong",
+                    "ts": ts,
+                })
+            )
+
+            log_event(
+                "datachannel_pong",
+                peer_id,
+                ts=ts,
+            )
+
+        return
+
+    # --------------------------------------------------
+    # Reset command
+    # --------------------------------------------------
+
+    raw_command = (
+        data.get("action")
+        or data.get("key")
+        or data.get("type")
+        or ""
+    )
+
+    if isinstance(raw_command, str):
+        command = raw_command.strip().lower()
+
+        if command == "reset":
+            track = peer_tracks.get(peer_id)
+
+            if track is None:
+                log_event(
+                    "datachannel_reset_no_track",
+                    peer_id,
+                )
+                return
+
+            reset_method = getattr(track, "reset", None)
+
+            if reset_method is None:
+                log_event(
+                    "datachannel_reset_unsupported",
+                    peer_id,
+                )
+                return
+
+            try:
+                result = reset_method()
+
+                if inspect.isawaitable(result):
+                    await result
+
+                log_event(
+                    "datachannel_reset",
+                    peer_id,
+                )
+
+            except Exception as exc:
+                log_event(
+                    "datachannel_reset_error",
+                    peer_id,
+                    error=str(exc),
+                )
+
+            return
+
+    # --------------------------------------------------
+    # Player movement commands
+    # --------------------------------------------------
+
+    raw_action = data.get("action") or data.get("key") or ""
     ts = data.get("ts")
-
-    if cmd == "reset":
-        track = peer_tracks.get(peer_id)
-        if track is not None:
-            await track.reset()
-        log_event(
-            "datachannel_reset",
-            peer_id,
-            label=label,
-            ts=ts,
-         )
-        return
-
-    # Support both frontend key and action fields
-    action = data.get("key") or data.get("action")
-    if (
-        not isinstance(action, str)
-        or not action.strip()
-        or not isinstance(ts, (int, float))
-        or isinstance(ts, bool)
-    ):
-        log_event(
-            "datachannel_invalid_payload",
-            peer_id,
-            label=label,
-            raw_preview=raw_text[:120],
-        )
-        return
-
-    action = action.strip().lower()
     pressed = data.get("pressed")
     vector = data.get("vector")
 
+    if not isinstance(raw_action, str) or not raw_action.strip():
+        log_event(
+            "datachannel_invalid_action",
+            peer_id,
+        )
+        return
+
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        log_event(
+            "datachannel_invalid_timestamp",
+            peer_id,
+        )
+        return
+
+    if pressed is not None and not isinstance(pressed, bool):
+        log_event(
+            "datachannel_invalid_pressed",
+            peer_id,
+        )
+        return
+
+    action = raw_action.strip().lower()
+
     track = peer_tracks.get(peer_id)
+
     if track is not None:
-        await track.handle_action(action, pressed=pressed)
+        try:
+            await track.handle_action(
+                action,
+                pressed=pressed,
+            )
+        except Exception as exc:
+            log_event(
+                "datachannel_action_error",
+                peer_id,
+                action=action,
+                error=str(exc),
+            )
+            return
 
     log_event(
         "datachannel_action",
         peer_id,
-        label=label,
         action=action,
         pressed=pressed,
         vector=vector,
@@ -118,12 +267,23 @@ async def handle_datachannel_message(
     )
 
 
-# Application shutdown cleanup
+# --------------------------------------------------
+# FastAPI lifespan
+# --------------------------------------------------
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """Clean up active peer connections during server shutdown."""
+
     yield
+
     for pc in list(pcs):
-        peer_id = peer_by_pc.get(pc, "unknown")
+        peer_id = peer_by_pc.get(pc, "server")
+        recovery = recoveries.get(pc)
+
+        if recovery is not None:
+            await recovery.shutdown()
+
         await cleanup_peer(
             pc,
             peer_id=peer_id,
@@ -131,11 +291,16 @@ async def lifespan(_: FastAPI):
         )
 
 
+# --------------------------------------------------
+# FastAPI application
+# --------------------------------------------------
+
 app = FastAPI(
     title="WorldForge WebRTC Backend",
     version="0.1.0",
     lifespan=lifespan,
 )
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -149,93 +314,216 @@ app.add_middleware(
 )
 
 
+# --------------------------------------------------
+# Health endpoint
+# --------------------------------------------------
+
 @app.get("/health")
-async def health() -> dict[str, str]:
+async def health():
+    """Check whether the backend is running."""
+
     return {
         "status": "ok",
         "service": "worldforge-backend",
     }
 
 
+# --------------------------------------------------
+# Statistics endpoint
+# --------------------------------------------------
+
+@app.get("/stats")
+async def stats():
+    """Return backend health and WebRTC peer telemetry."""
+
+    peers = []
+
+    for pc in pcs:
+        peer_id = peer_by_pc.get(pc, "unknown")
+        channels = peer_channels.get(peer_id, [])
+
+        datachannels = [
+            {
+                "label": channel.label,
+                "state": channel.readyState,
+            }
+            for channel in channels
+        ]
+
+        open_channels = sum(
+            1
+            for channel in channels
+            if channel.readyState == "open"
+        )
+
+        if not channels:
+            datachannel_status = "not_created"
+
+        elif open_channels > 0:
+            datachannel_status = "open"
+
+        elif any(
+            channel.readyState == "connecting"
+            for channel in channels
+        ):
+            datachannel_status = "connecting"
+
+        elif any(
+            channel.readyState == "closing"
+            for channel in channels
+        ):
+            datachannel_status = "closing"
+
+        elif all(
+            channel.readyState == "closed"
+            for channel in channels
+        ):
+            datachannel_status = "closed"
+
+        else:
+            datachannel_status = "unknown"
+
+        peers.append({
+            "peer_id": peer_id,
+            "connection_state": pc.connectionState,
+            "ice_connection_state": pc.iceConnectionState,
+            "datachannel_status": datachannel_status,
+            "datachannels": datachannels,
+        })
+
+    return {
+        "status": "ok",
+        "active_peers": len(pcs),
+        "open_datachannels": sum(
+            1
+            for peer in peers
+            for channel in peer["datachannels"]
+            if channel["state"] == "open"
+        ),
+        "peers": peers,
+    }
+
+
+# --------------------------------------------------
+# WebRTC offer endpoint
+# --------------------------------------------------
+
 @app.post("/offer")
-async def offer(payload: OfferPayload) -> dict[str, str]:
-    peer_id = str(uuid.uuid4())[:8]
+async def offer(payload: OfferPayload):
+    """Create a WebRTC peer connection and return its answer."""
+
+    peer_id = str(uuid.uuid4())
 
     pc = RTCPeerConnection()
+
     pcs.add(pc)
     peer_by_pc[pc] = peer_id
 
-    disconnect_task: asyncio.Task | None = None
+    # Create a five-second peer recovery manager.
+    recovery = PeerRecovery(
+        pc=pc,
+        peer_id=peer_id,
+        cleanup=cleanup_peer,
+        grace_period=5.0,
+    )
 
-    # Wait five seconds before cleaning up a disconnected peer
-    async def wait_for_recovery() -> None:
-        await asyncio.sleep(5)
-        if pc.connectionState == "disconnected" and pc in pcs:
-            await cleanup_peer(
-                pc,
-                peer_id,
-                reason="connectionState=disconnected_timeout",
-            )
+    recoveries[pc] = recovery
+
+    # Create the player's video track.
+    track = PlayerWorldTrack()
+    peer_tracks[peer_id] = track
+
+    log_event(
+        "peer_created",
+        peer_id,
+        active_peers=len(pcs),
+    )
+
+    # --------------------------------------------------
+    # Connection state changes
+    # --------------------------------------------------
 
     @pc.on("connectionstatechange")
-    async def on_connectionstatechange() -> None:
-        nonlocal disconnect_task
+    async def on_connectionstatechange():
+
         state = pc.connectionState
+        was_pending = recovery.pending
+
+        recovery.connection_changed(state)
+
         log_event(
             "connection_state",
             peer_id,
             state=state,
         )
-        if state in ("failed", "closed"):
-            if disconnect_task is not None:
-                disconnect_task.cancel()
-                disconnect_task = None
-            await cleanup_peer(
-                pc,
+
+        if state == "disconnected" and not was_pending:
+            log_event(
+                "peer_recovery_started",
                 peer_id,
-                reason=f"connectionState={state}",
+                grace_period_seconds=5,
             )
-        elif state == "disconnected":
-            if disconnect_task is None or disconnect_task.done():
-                disconnect_task = asyncio.create_task(wait_for_recovery())
-                log_event(
-                    "disconnect_grace_started",
-                    peer_id,
-                    grace_period_seconds=5,
-                )
-        elif state == "connected":
-            if disconnect_task is not None:
-                disconnect_task.cancel()
-                disconnect_task = None
-            log_event("connection_recovered", peer_id)
+
+        elif state == "connected" and was_pending:
+            log_event(
+                "peer_recovered",
+                peer_id,
+            )
+
+    # --------------------------------------------------
+    # DataChannel events
+    # --------------------------------------------------
 
     @pc.on("datachannel")
-    def on_datachannel(channel) -> None:
+    def on_datachannel(channel):
+
+        peer_channels.setdefault(
+            peer_id,
+            [],
+        ).append(channel)
+
         log_event(
-            "datachannel_open",
+            "datachannel_created",
             peer_id,
             label=channel.label,
         )
 
-        @channel.on("close")
-        def on_channel_close() -> None:
+        @channel.on("open")
+        def on_channel_open():
+
             log_event(
-                "datachannel_close",
+                "datachannel_open",
+                peer_id,
+                label=channel.label,
+            )
+
+        @channel.on("close")
+        def on_channel_close():
+
+            log_event(
+                "datachannel_closed",
                 peer_id,
                 label=channel.label,
             )
 
         @channel.on("message")
-        def on_message(message: str | bytes) -> None:
+        def on_message(message):
+
             asyncio.create_task(
                 handle_datachannel_message(
                     peer_id,
                     channel.label,
                     message,
+                    channel,
                 )
             )
 
+    # --------------------------------------------------
+    # Process WebRTC offer
+    # --------------------------------------------------
+
     try:
+
         await pc.setRemoteDescription(
             RTCSessionDescription(
                 sdp=payload.sdp,
@@ -243,14 +531,36 @@ async def offer(payload: OfferPayload) -> dict[str, str]:
             )
         )
 
-        track = PlayerWorldTrack()
-        peer_tracks[peer_id] = track
         pc.addTrack(track)
 
         answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)
-    except Exception:
-        await cleanup_peer(pc, peer_id, reason="offer_negotiation_failed")
-        raise
 
-    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
+        await pc.setLocalDescription(answer)
+
+        log_event(
+            "offer_answer_created",
+            peer_id,
+        )
+
+        return {
+            "sdp": pc.localDescription.sdp,
+            "type": pc.localDescription.type,
+        }
+
+    except Exception as exc:
+
+        log_event(
+            "offer_processing_error",
+            peer_id,
+            error=str(exc),
+        )
+
+        await recovery.shutdown()
+
+        await cleanup_peer(
+            pc,
+            peer_id=peer_id,
+            reason="offer_processing_error",
+        )
+
+        raise
