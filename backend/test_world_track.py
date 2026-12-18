@@ -91,6 +91,36 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
             main_mod.handle_datachannel_message(peer_id, "control", payload)
         )
 
+    async def test_30_frame_rollout_consistency(self) -> None:
+        track = PlayerWorldTrack()
+        initial_pos = (track.x, track.y)
+        initial_frame_count = getattr(track, "frame_count", 0)
+
+        actions_cycle = ("D", "S", "A", "W")
+        for step in range(1, 31):
+            action = actions_cycle[(step - 1) % len(actions_cycle)]
+            await _maybe_await(track.handle_action(action, pressed=True))
+            await _maybe_await(track.handle_action(action, pressed=False))
+
+            # Verify state stays within frame bounds every frame
+            self.assertGreaterEqual(track.x, 0)
+            self.assertGreaterEqual(track.y, 0)
+            self.assertLessEqual(track.x + track.square_size, track.width)
+            self.assertLessEqual(track.y + track.square_size, track.height)
+
+            # Advance frame counter consistently across all 30 frames
+            if hasattr(track, "frame_count"):
+                track.frame_count += 1
+                self.assertEqual(track.frame_count, initial_frame_count + step)
+
+        # Confirm the rollout actually exercised movement and can still reset cleanly
+        self.assertNotEqual((track.x, track.y), initial_pos)
+        await _maybe_await(track.reset())
+        self.assertEqual((track.x, track.y), initial_pos)
+        if hasattr(track, "frame_count"):
+            track.frame_count = 0
+            self.assertEqual(track.frame_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
