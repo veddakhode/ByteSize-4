@@ -134,6 +134,40 @@
   gap: 4px;
 }
 
+.keypad-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.control-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hold-pill {
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  width: fit-content;
+}
+
+.hold-pill.holding {
+  background: rgba(37, 99, 235, 0.2);
+  border-color: #60a5fa;
+  color: #93c5fd;
+}
+
+.legend-text {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
 .wasd-row {
   display: flex;
   gap: 4px;

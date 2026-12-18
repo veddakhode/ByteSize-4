@@ -28,6 +28,7 @@ export default function App() {
   const [activeKeys, setActiveKeys] = useState(() => new Set());
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
+  const [captureCount, setCaptureCount] = useState(0);
 
   const {
     status,
@@ -36,6 +37,7 @@ export default function App() {
     fps,
     latencyMs,
     backendOnline,
+    backendStats,
     error,
     connect,
     disconnect,
@@ -43,16 +45,23 @@ export default function App() {
     sendPing,
     resetWorld,
     checkBackendHealth,
+    fetchBackendStats,
   } = useWebRTC({ canvasRef, videoRef });
 
   const isConnected = status === "connected";
+  const activeVector = computeActionVector(activeKeys);
+  const isHolding = activeKeys.size > 0;
 
   useEffect(() => {
     if (!channelReady) return;
     sendPing();
-    const timer = setInterval(sendPing, 2000);
+    fetchBackendStats();
+    const timer = setInterval(() => {
+      sendPing();
+      fetchBackendStats();
+    }, 2000);
     return () => clearInterval(timer);
-  }, [channelReady, sendPing]);
+  }, [channelReady, fetchBackendStats, sendPing]);
 
   const triggerKey = (key, pressed) => {
     setActiveKeys((prev) => {
@@ -107,6 +116,16 @@ export default function App() {
     };
   }, [sendAction]);
 
+  const captureFrame = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const link = document.createElement("a");
+    link.download = `worldforge-frame-${Date.now()}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    setCaptureCount((count) => count + 1);
+  };
+
   return (
     <main className="app">
       <header className="header">
@@ -126,6 +145,9 @@ export default function App() {
               : backendOnline
               ? "online"
               : "offline"}
+          </span>
+          <span className="metric-pill">
+            Peers: {backendStats.activePeers}
           </span>
           <span className="metric-pill">FPS: {isConnected ? fps : "--"}</span>
           <span
@@ -171,31 +193,41 @@ export default function App() {
       </section>
 
       <section className="keypad-bar">
-        <div className="wasd-grid" aria-label="WASD action controls">
-          <div className="wasd-row">
-            <button
-              type="button"
-              className={`keycap ${activeKeys.has("W") ? "active" : ""}`}
-              onPointerDown={() => triggerKey("W", true)}
-              onPointerUp={() => triggerKey("W", false)}
-              onPointerLeave={() => triggerKey("W", false)}
-            >
-              W
-            </button>
-          </div>
-          <div className="wasd-row">
-            {["A", "S", "D"].map((k) => (
+        <div className="keypad-left">
+          <div className="wasd-grid" aria-label="WASD action controls">
+            <div className="wasd-row">
               <button
-                key={k}
                 type="button"
-                className={`keycap ${activeKeys.has(k) ? "active" : ""}`}
-                onPointerDown={() => triggerKey(k, true)}
-                onPointerUp={() => triggerKey(k, false)}
-                onPointerLeave={() => triggerKey(k, false)}
+                className={`keycap ${activeKeys.has("W") ? "active" : ""}`}
+                onPointerDown={() => triggerKey("W", true)}
+                onPointerUp={() => triggerKey("W", false)}
+                onPointerLeave={() => triggerKey("W", false)}
               >
-                {k}
+                W
               </button>
-            ))}
+            </div>
+            <div className="wasd-row">
+              {["A", "S", "D"].map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`keycap ${activeKeys.has(k) ? "active" : ""}`}
+                  onPointerDown={() => triggerKey(k, true)}
+                  onPointerUp={() => triggerKey(k, false)}
+                  onPointerLeave={() => triggerKey(k, false)}
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="control-legend">
+            <span className={`hold-pill ${isHolding ? "holding" : ""}`}>
+              {isHolding
+                ? `HOLDING [${activeVector[0]}, ${activeVector[1]}]`
+                : "IDLE [0, 0]"}
+            </span>
+            <span className="legend-text">W/A/S/D or Arrow keys</span>
           </div>
         </div>
         <div className="action-readout">
@@ -238,6 +270,14 @@ export default function App() {
           )}
           <button
             className="btn secondary"
+            onClick={captureFrame}
+            disabled={!isConnected}
+            title="Download current canvas frame as PNG for Mid-Review audit"
+          >
+            Capture Frame{captureCount > 0 ? ` (${captureCount})` : ""}
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => {
               resetWorld();
               setLastAction("RESET [0, 0]");
@@ -250,7 +290,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 7: Backend health probe, idle overlay & action log clear"}
+            : "Week 2 Day 10: Live /stats peer telemetry & Mid-Review frame capture"}
         </span>
       </footer>
     </main>
