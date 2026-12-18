@@ -18,6 +18,10 @@ export function useWebRTC({ canvasRef, videoRef }) {
   const [fps, setFps] = useState(0);
   const [latencyMs, setLatencyMs] = useState(null);
   const [backendOnline, setBackendOnline] = useState(null);
+  const [backendStats, setBackendStats] = useState({
+    activePeers: 0,
+    openDatachannels: 0,
+  });
   const [error, setError] = useState("");
 
   const stopStream = useCallback(() => {
@@ -44,16 +48,35 @@ export function useWebRTC({ canvasRef, videoRef }) {
     setStatus("disconnected");
   }, [videoRef]);
 
+  const fetchBackendStats = useCallback(async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/stats`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const next = {
+        activePeers: data.active_peers ?? 0,
+        openDatachannels: data.open_datachannels ?? 0,
+      };
+      setBackendStats(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const checkBackendHealth = useCallback(async () => {
     try {
       const res = await fetch(`${BACKEND_URL}/health`);
       setBackendOnline(res.ok);
+      if (res.ok) {
+        fetchBackendStats();
+      }
       return res.ok;
     } catch {
       setBackendOnline(false);
       return false;
     }
-  }, []);
+  }, [fetchBackendStats]);
 
   useEffect(() => {
     checkBackendHealth();
@@ -187,6 +210,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
     fps,
     latencyMs,
     backendOnline,
+    backendStats,
     error,
     connect,
     disconnect: stopStream,
@@ -194,5 +218,6 @@ export function useWebRTC({ canvasRef, videoRef }) {
     sendPing,
     resetWorld,
     checkBackendHealth,
+    fetchBackendStats,
   };
 }

@@ -28,6 +28,7 @@ export default function App() {
   const [activeKeys, setActiveKeys] = useState(() => new Set());
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
+  const [captureCount, setCaptureCount] = useState(0);
 
   const {
     status,
@@ -36,6 +37,7 @@ export default function App() {
     fps,
     latencyMs,
     backendOnline,
+    backendStats,
     error,
     connect,
     disconnect,
@@ -43,6 +45,7 @@ export default function App() {
     sendPing,
     resetWorld,
     checkBackendHealth,
+    fetchBackendStats,
   } = useWebRTC({ canvasRef, videoRef });
 
   const isConnected = status === "connected";
@@ -52,9 +55,13 @@ export default function App() {
   useEffect(() => {
     if (!channelReady) return;
     sendPing();
-    const timer = setInterval(sendPing, 2000);
+    fetchBackendStats();
+    const timer = setInterval(() => {
+      sendPing();
+      fetchBackendStats();
+    }, 2000);
     return () => clearInterval(timer);
-  }, [channelReady, sendPing]);
+  }, [channelReady, fetchBackendStats, sendPing]);
 
   const triggerKey = (key, pressed) => {
     setActiveKeys((prev) => {
@@ -116,6 +123,7 @@ export default function App() {
     link.download = `worldforge-frame-${Date.now()}.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
+    setCaptureCount((count) => count + 1);
   };
 
   return (
@@ -137,6 +145,9 @@ export default function App() {
               : backendOnline
               ? "online"
               : "offline"}
+          </span>
+          <span className="metric-pill">
+            Peers: {backendStats.activePeers}
           </span>
           <span className="metric-pill">FPS: {isConnected ? fps : "--"}</span>
           <span
@@ -263,7 +274,7 @@ export default function App() {
             disabled={!isConnected}
             title="Download current canvas frame as PNG for Mid-Review audit"
           >
-            Capture Frame
+            Capture Frame{captureCount > 0 ? ` (${captureCount})` : ""}
           </button>
           <button
             className="btn secondary"
@@ -279,7 +290,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 9: Capture Frame (PNG) for Mid-Review controllability audit"}
+            : "Week 2 Day 10: Live /stats peer telemetry & Mid-Review frame capture"}
         </span>
       </footer>
     </main>

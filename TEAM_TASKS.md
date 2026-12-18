@@ -16,18 +16,17 @@ Check your branch's section below every day before starting work.
 
 ---
 
-## Week 2 — Action Control, DiT Training & Mid-Review Prep (Dec 16 – Dec 22)
+## Week 2 — Pre-Mid-Review Freeze & Mid-Review Demo (Dec 18 – Dec 22)
 
-### Dec 17 (Day 9 — Today)
-- **Ved (`feat/frontend-ui`):** Add **Capture Frame (PNG)** button in `frontend/` for Mid-Review controllability screenshots + update `TEAM_TASKS.md`.
-- **Simhadri (`feat/simhadri-backend`):** Run `git pull origin main`, then add a **Mid-Review Controllability Audit** helper or `/stats` test script in `backend/` verifying `A` vs `D` action routing and `<15ms` ping/pong RTT.
-- **Indhu (`feature/backend`):** Run `git pull origin main`, then add a **30-frame rollout state check** in `backend/video_track.py` tests confirming `PlayerWorldTrack` maintains consistent state across 30+ consecutive frames. *(Already pushed `76309cb` today!)*
-- **Aswini (`feature/aswini`):** Run `git pull origin main`, then run **Mid-Review Controllability & 30-Frame Coherence evaluation** on `ActionConditionedDiT` in `ml_pipeline/` (`A` vs `D` shift comparison + 30-frame rollout).
+### Dec 18 (Day 10 — Today)
+- **Ved (`feat/frontend-ui`):** Wire live `/stats` peer telemetry into React HUD, run end-to-end local stream check, and update `TEAM_TASKS.md`.
+- **Simhadri (`feat/simhadri-backend`):** Open a PR for your Dec 17 ping/pong tests (`9260e29`), then add a `/stats` + `peer_recovery` verification test in `backend/` for today's Dec 18 commit.
+- **Indhu (`feature/backend`):** Run `git pull origin main`, then add a quick **30-frame rollout consistency test** in `backend/test_world_track.py` (verifying `PlayerWorldTrack` position + frame count across 30 consecutive frames).
+- **Aswini (`feature/aswini`):** Run `git pull origin main`, then run **30-frame autoregressive coherence** check & save Mid-Review loss/rollout plots in `ml_pipeline/WorldForge_ML_Pipeline_ipynb.ipynb`.
 
-### Dec 18 – Dec 19 (Days 10–11 — Pre-Mid-Review Freeze)
-- **Frontend & Backend:** End-to-end live test (`http://localhost:5173` + `uvicorn`), capture `A` vs `D` screenshots, and verify `<15ms` DataChannel latency.
-- **ML Pipeline:** Save best DiT checkpoint metrics/plots in notebook outputs and finalize Mid-Review evaluation cells.
+### Dec 19 (Day 11 — Final Mid-Review Rehearsal)
+- **All Members:** Run end-to-end test (`uvicorn backend.main:app` + `npm run dev --prefix frontend`), capture `A` vs `D` screenshots, and verify everyone has **10+ distinct green commit days** on their Infotact branch.
 
-### Dec 20 – Dec 22 (Mid-Review Window)
-- Verify every member has **10+ distinct green commit days** on their own branch in Infotact.
-- Save **Week 2 Write-up** on Infotact and present the Mid-Review demo.
+### Dec 20 – Dec 22 (Mid-Review Window & Week 3 Kickoff)
+- Submit **Week 2 Write-up** on Infotact (`16 Dec – 22 Dec`) and present the Mid-Review demo.
+- **Week 3 Kickoff:** Apply 2–4 step DDIM / consistency distillation + history noise augmentation in `ml_pipeline/` and begin hooking the distilled model into `backend/video_track.py`.
