@@ -29,6 +29,7 @@ export default function App() {
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
   const [captureCount, setCaptureCount] = useState(0);
+  const [showAudit, setShowAudit] = useState(true);
 
   const {
     status,
@@ -278,6 +279,12 @@ export default function App() {
           </button>
           <button
             className="btn secondary"
+            onClick={() => setShowAudit((v) => !v)}
+          >
+            {showAudit ? "Hide Audit" : "Show Audit"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => {
               resetWorld();
               setLastAction("RESET [0, 0]");
@@ -290,9 +297,54 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 10: Live /stats peer telemetry & Mid-Review frame capture"}
+            : "Week 2 Day 11: Mid-Review quick-audit checklist & diagnostics"}
         </span>
       </footer>
+
+      {showAudit && (() => {
+        const checks = [
+          { label: "Backend API (/health)", ok: backendOnline === true },
+          { label: "WebRTC Stream", ok: isConnected },
+          { label: "DataChannel Open", ok: channelReady },
+          {
+            label: "RTT <15ms Target",
+            ok: latencyMs !== null && latencyMs <= 15,
+          },
+          { label: "Frame Captured (PNG)", ok: captureCount > 0 },
+        ];
+        const passed = checks.filter((c) => c.ok).length;
+        return (
+          <section className="audit-panel" aria-label="Mid-Review Quick Audit">
+            <div className="audit-header">
+              <span className="audit-title">Mid-Review Quick Audit</span>
+              <span
+                className={`audit-score ${
+                  passed === checks.length ? "ready" : ""
+                }`}
+              >
+                {passed}/{checks.length} ready
+              </span>
+            </div>
+            <ul className="audit-list">
+              {checks.map((item) => (
+                <li
+                  key={item.label}
+                  className={`audit-item ${item.ok ? "ok" : "pending"}`}
+                >
+                  <span>{item.ok ? "PASS" : "WAIT"}</span>
+                  <span>{item.label}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="audit-diag">
+              <span>Peers: {backendStats.activePeers}</span>
+              <span>Open DCs: {backendStats.openDatachannels}</span>
+              <span>ICE: {iceState}</span>
+              <span>Captures: {captureCount}</span>
+            </div>
+          </section>
+        );
+      })()}
     </main>
   );
 }
