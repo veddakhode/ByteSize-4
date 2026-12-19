@@ -34,6 +34,14 @@ class WorldTrack(VideoStreamTrack):
             "frame_count": self.frame_count,
         }
 
+    def get_stats_snapshot(self) -> dict[str, Any]:
+        """Return a /stats-friendly snapshot payload for Mid-Review debugging."""
+        return {
+            "track": self.__class__.__name__,
+            "dimensions": {"width": self.width, "height": self.height, "fps": self.fps},
+            "snapshot": self.get_snapshot(),
+        }
+
     async def reset(self) -> None:
         self._pts = 0
         self.frame_count = 0
@@ -70,8 +78,7 @@ class PlayerWorldTrack(WorldTrack):
         self._lock = asyncio.Lock()
 
         # Start centered in the frame
-        self.x = max(0, (self.width - self.square_size) // 2)
-        self.y = max(0, (self.height - self.square_size) // 2)
+        self.x, self.y = self._center_coords()
 
     def _center_coords(self) -> tuple[int, int]:
         return (
@@ -92,6 +99,15 @@ class PlayerWorldTrack(WorldTrack):
             "step": self.step,
             "bounds": {"max_x": max_x, "max_y": max_y},
         }
+
+    def get_stats_snapshot(self) -> dict[str, Any]:
+        """Expose PlayerWorldTrack snapshot under /stats debugging structure."""
+        base = super().get_stats_snapshot()
+        base["player"] = {
+            "square_size": self.square_size,
+            "step": self.step,
+        }
+        return base
 
     def get_capture_metadata(self) -> dict[str, Any]:
         """Lightweight metadata hook for side-by-side frame capture and latency checks."""
