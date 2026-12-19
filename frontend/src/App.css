@@ -61,6 +61,31 @@
   color: #6ee7b7;
 }
 
+.viewport-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.viewport-grid.split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.pane-label {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  z-index: 2;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(3, 7, 18, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #cbd5e1;
+  pointer-events: none;
+}
+
 .viewport {
   position: relative;
   width: 100%;

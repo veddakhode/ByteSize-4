@@ -30,6 +30,7 @@ export default function App() {
   const [actionLog, setActionLog] = useState([]);
   const [captureCount, setCaptureCount] = useState(0);
   const [showAudit, setShowAudit] = useState(true);
+  const [viewMode, setViewMode] = useState("single");
 
   const {
     status,
@@ -168,27 +169,41 @@ export default function App() {
         </div>
       </header>
 
-      <section className="viewport">
-        <video ref={videoRef} muted playsInline hidden />
-        <canvas
-          ref={canvasRef}
-          width={320}
-          height={240}
-          className="world-canvas"
-        />
-        {isConnected ? (
-          <div className="hud-overlay">
-            <span>{fps} FPS</span>
-            <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
-            <span>320×240</span>
-          </div>
-        ) : (
-          <div className="canvas-placeholder">
-            <p>
-              {status === "connecting"
-                ? "Negotiating WebRTC session..."
-                : "Click Connect Stream to launch WorldForge"}
-            </p>
+      <section className={`viewport-grid ${viewMode}`}>
+        <div className="viewport">
+          {viewMode === "split" && (
+            <span className="pane-label">Imagined World (WebRTC)</span>
+          )}
+          <video ref={videoRef} muted playsInline hidden />
+          <canvas
+            ref={canvasRef}
+            width={320}
+            height={240}
+            className="world-canvas"
+          />
+          {isConnected ? (
+            <div className="hud-overlay">
+              <span>{fps} FPS</span>
+              <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
+              <span>320×240</span>
+            </div>
+          ) : (
+            <div className="canvas-placeholder">
+              <p>
+                {status === "connecting"
+                  ? "Negotiating WebRTC session..."
+                  : "Click Connect Stream to launch WorldForge"}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {viewMode === "split" && (
+          <div className="viewport">
+            <span className="pane-label">Ground Truth (Reference)</span>
+            <div className="canvas-placeholder">
+              <p>Ground Truth stream hooks in Week 3/4</p>
+            </div>
           </div>
         )}
       </section>
@@ -279,6 +294,14 @@ export default function App() {
           </button>
           <button
             className="btn secondary"
+            onClick={() =>
+              setViewMode((m) => (m === "single" ? "split" : "single"))
+            }
+          >
+            {viewMode === "single" ? "Split View" : "Single View"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => setShowAudit((v) => !v)}
           >
             {showAudit ? "Hide Audit" : "Show Audit"}
@@ -297,7 +320,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 11: Mid-Review quick-audit checklist & diagnostics"}
+            : "Week 2 Day 12: Single vs Split View layout toggle"}
         </span>
       </footer>
 
