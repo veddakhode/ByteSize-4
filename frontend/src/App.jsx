@@ -96,7 +96,12 @@ export default function App() {
       if (tag === "INPUT" || tag === "TEXTAREA") return;
 
       const key = normalizeActionKey(event.key);
-      if (!key) return;
+      if (!key) {
+        if (pressed && event.key.toUpperCase() === "V") {
+          setViewMode((m) => (m === "single" ? "split" : "single"));
+        }
+        return;
+      }
       if (event.key.startsWith("Arrow")) {
         event.preventDefault();
       }
@@ -147,6 +152,9 @@ export default function App() {
               : backendOnline
               ? "online"
               : "offline"}
+          </span>
+          <span className="metric-pill">
+            Mode: Dummy
           </span>
           <span className="metric-pill">
             Peers: {backendStats.activePeers}
@@ -243,7 +251,7 @@ export default function App() {
                 ? `HOLDING [${activeVector[0]}, ${activeVector[1]}]`
                 : "IDLE [0, 0]"}
             </span>
-            <span className="legend-text">W/A/S/D or Arrow keys</span>
+            <span className="legend-text">W/A/S/D or Arrows · V: Split View</span>
           </div>
         </div>
         <div className="action-readout">
