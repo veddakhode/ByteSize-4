@@ -29,6 +29,12 @@ export default function App() {
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
   const [captureCount, setCaptureCount] = useState(0);
+  const [showAudit, setShowAudit] = useState(true);
+  const [viewMode, setViewMode] = useState("single");
+  const [modelMode, setModelMode] = useState("dummy");
+  const [resolution, setResolution] = useState("320x240");
+
+  const [resW, resH] = resolution.split("x").map(Number);
 
   const {
     status,
@@ -94,7 +100,12 @@ export default function App() {
       if (tag === "INPUT" || tag === "TEXTAREA") return;
 
       const key = normalizeActionKey(event.key);
-      if (!key) return;
+      if (!key) {
+        if (pressed && event.key.toUpperCase() === "V") {
+          setViewMode((m) => (m === "single" ? "split" : "single"));
+        }
+        return;
+      }
       if (event.key.startsWith("Arrow")) {
         event.preventDefault();
       }
@@ -146,6 +157,26 @@ export default function App() {
               ? "online"
               : "offline"}
           </span>
+          <select
+            className="metric-select"
+            aria-label="Model mode"
+            value={modelMode}
+            onChange={(e) => setModelMode(e.target.value)}
+            disabled={isConnected}
+          >
+            <option value="dummy">Mode: Dummy Track</option>
+            <option value="dit">Mode: Neural DiT</option>
+          </select>
+          <select
+            className="metric-select"
+            aria-label="Stream resolution"
+            value={resolution}
+            onChange={(e) => setResolution(e.target.value)}
+            disabled={isConnected}
+          >
+            <option value="320x240">320×240</option>
+            <option value="640x480">640×480</option>
+          </select>
           <span className="metric-pill">
             Peers: {backendStats.activePeers}
           </span>
@@ -167,27 +198,42 @@ export default function App() {
         </div>
       </header>
 
-      <section className="viewport">
-        <video ref={videoRef} muted playsInline hidden />
-        <canvas
-          ref={canvasRef}
-          width={320}
-          height={240}
-          className="world-canvas"
-        />
-        {isConnected ? (
-          <div className="hud-overlay">
-            <span>{fps} FPS</span>
-            <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
-            <span>320×240</span>
-          </div>
-        ) : (
-          <div className="canvas-placeholder">
-            <p>
-              {status === "connecting"
-                ? "Negotiating WebRTC session..."
-                : "Click Connect Stream to launch WorldForge"}
-            </p>
+      <section className={`viewport-grid ${viewMode}`}>
+        <div className="viewport">
+          {viewMode === "split" && (
+            <span className="pane-label">Imagined World (WebRTC)</span>
+          )}
+          <video ref={videoRef} muted playsInline hidden />
+          <canvas
+            ref={canvasRef}
+            width={resW}
+            height={resH}
+            className="world-canvas"
+          />
+          {isConnected ? (
+            <div className="hud-overlay">
+              <span>{fps} FPS</span>
+              <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
+              <span>{resolution}</span>
+              <span>{modelMode === "dit" ? "DiT" : "Dummy"}</span>
+            </div>
+          ) : (
+            <div className="canvas-placeholder">
+              <p>
+                {status === "connecting"
+                  ? "Negotiating WebRTC session..."
+                  : "Click Connect Stream to launch WorldForge"}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {viewMode === "split" && (
+          <div className="viewport">
+            <span className="pane-label">Ground Truth (Reference)</span>
+            <div className="canvas-placeholder">
+              <p>Ground Truth stream hooks in Week 3/4</p>
+            </div>
           </div>
         )}
       </section>
@@ -227,7 +273,7 @@ export default function App() {
                 ? `HOLDING [${activeVector[0]}, ${activeVector[1]}]`
                 : "IDLE [0, 0]"}
             </span>
-            <span className="legend-text">W/A/S/D or Arrow keys</span>
+            <span className="legend-text">W/A/S/D or Arrows · V: Split View</span>
           </div>
         </div>
         <div className="action-readout">
@@ -278,6 +324,20 @@ export default function App() {
           </button>
           <button
             className="btn secondary"
+            onClick={() =>
+              setViewMode((m) => (m === "single" ? "split" : "single"))
+            }
+          >
+            {viewMode === "single" ? "Split View" : "Single View"}
+          </button>
+          <button
+            className="btn secondary"
+            onClick={() => setShowAudit((v) => !v)}
+          >
+            {showAudit ? "Hide Audit" : "Show Audit"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => {
               resetWorld();
               setLastAction("RESET [0, 0]");
@@ -290,9 +350,54 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 10: Live /stats peer telemetry & Mid-Review frame capture"}
+            : "Week 2 Day 13: Model mode & stream resolution selectors"}
         </span>
       </footer>
+
+      {showAudit && (() => {
+        const checks = [
+          { label: "Backend API (/health)", ok: backendOnline === true },
+          { label: "WebRTC Stream", ok: isConnected },
+          { label: "DataChannel Open", ok: channelReady },
+          {
+            label: "RTT <15ms Target",
+            ok: latencyMs !== null && latencyMs <= 15,
+          },
+          { label: "Frame Captured (PNG)", ok: captureCount > 0 },
+        ];
+        const passed = checks.filter((c) => c.ok).length;
+        return (
+          <section className="audit-panel" aria-label="Mid-Review Quick Audit">
+            <div className="audit-header">
+              <span className="audit-title">Mid-Review Quick Audit</span>
+              <span
+                className={`audit-score ${
+                  passed === checks.length ? "ready" : ""
+                }`}
+              >
+                {passed}/{checks.length} ready
+              </span>
+            </div>
+            <ul className="audit-list">
+              {checks.map((item) => (
+                <li
+                  key={item.label}
+                  className={`audit-item ${item.ok ? "ok" : "pending"}`}
+                >
+                  <span>{item.ok ? "PASS" : "WAIT"}</span>
+                  <span>{item.label}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="audit-diag">
+              <span>Peers: {backendStats.activePeers}</span>
+              <span>Open DCs: {backendStats.openDatachannels}</span>
+              <span>ICE: {iceState}</span>
+              <span>Captures: {captureCount}</span>
+            </div>
+          </section>
+        );
+      })()}
     </main>
   );
 }
