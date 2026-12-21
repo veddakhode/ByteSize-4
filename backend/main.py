@@ -101,7 +101,6 @@ async def handle_datachannel_message(
 ) -> None:
     """Handle ping, reset and player movement messages."""
 
-    # Convert bytes to text when necessary.
     raw = (
         message.decode("utf-8", errors="replace")
         if isinstance(message, bytes)
@@ -341,6 +340,7 @@ async def stats():
     for pc in pcs:
         peer_id = peer_by_pc.get(pc, "unknown")
         channels = peer_channels.get(peer_id, [])
+        track = peer_tracks.get(peer_id)
 
         datachannels = [
             {
@@ -383,12 +383,18 @@ async def stats():
         else:
             datachannel_status = "unknown"
 
+        # Include the latest measured latency for this peer.
         peers.append({
             "peer_id": peer_id,
             "connection_state": pc.connectionState,
             "ice_connection_state": pc.iceConnectionState,
             "datachannel_status": datachannel_status,
             "datachannels": datachannels,
+            "action_to_frame_ms": (
+                track.action_to_frame_ms
+                if track is not None
+                else None
+            ),
         })
 
     return {
@@ -431,6 +437,19 @@ async def offer(payload: OfferPayload):
 
     # Create the player's video track.
     track = PlayerWorldTrack()
+
+    # Report measured latency as a structured log event.
+    def on_latency_measured(latency_ms: float) -> None:
+        log_event(
+            "action_to_frame_latency",
+            peer_id,
+            action_to_frame_ms=latency_ms,
+            action=track.last_action,
+            frame_count=track.frame_count,
+        )
+
+    track.on_latency_measured = on_latency_measured
+
     peer_tracks[peer_id] = track
 
     log_event(
