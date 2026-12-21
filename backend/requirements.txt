@@ -5,3 +5,4 @@ av>=13.0.0
 numpy>=2.0.0
 pillow>=10.0.0
 opencv-python>=4.10.0
+httpx2>=2.18.1
