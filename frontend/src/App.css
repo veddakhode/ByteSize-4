@@ -48,6 +48,22 @@
   color: #fcd34d;
 }
 
+.metric-select {
+  font-size: 0.78rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.metric-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .status-badge {
   font-size: 0.8rem;
   padding: 4px 10px;

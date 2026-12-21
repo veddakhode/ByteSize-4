@@ -31,6 +31,10 @@ export default function App() {
   const [captureCount, setCaptureCount] = useState(0);
   const [showAudit, setShowAudit] = useState(true);
   const [viewMode, setViewMode] = useState("single");
+  const [modelMode, setModelMode] = useState("dummy");
+  const [resolution, setResolution] = useState("320x240");
+
+  const [resW, resH] = resolution.split("x").map(Number);
 
   const {
     status,
@@ -153,9 +157,26 @@ export default function App() {
               ? "online"
               : "offline"}
           </span>
-          <span className="metric-pill">
-            Mode: Dummy
-          </span>
+          <select
+            className="metric-select"
+            aria-label="Model mode"
+            value={modelMode}
+            onChange={(e) => setModelMode(e.target.value)}
+            disabled={isConnected}
+          >
+            <option value="dummy">Mode: Dummy Track</option>
+            <option value="dit">Mode: Neural DiT</option>
+          </select>
+          <select
+            className="metric-select"
+            aria-label="Stream resolution"
+            value={resolution}
+            onChange={(e) => setResolution(e.target.value)}
+            disabled={isConnected}
+          >
+            <option value="320x240">320×240</option>
+            <option value="640x480">640×480</option>
+          </select>
           <span className="metric-pill">
             Peers: {backendStats.activePeers}
           </span>
@@ -185,15 +206,16 @@ export default function App() {
           <video ref={videoRef} muted playsInline hidden />
           <canvas
             ref={canvasRef}
-            width={320}
-            height={240}
+            width={resW}
+            height={resH}
             className="world-canvas"
           />
           {isConnected ? (
             <div className="hud-overlay">
               <span>{fps} FPS</span>
               <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
-              <span>320×240</span>
+              <span>{resolution}</span>
+              <span>{modelMode === "dit" ? "DiT" : "Dummy"}</span>
             </div>
           ) : (
             <div className="canvas-placeholder">
@@ -328,7 +350,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 12: Single vs Split View layout toggle"}
+            : "Week 2 Day 13: Model mode & stream resolution selectors"}
         </span>
       </footer>
 
