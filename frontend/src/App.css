@@ -87,6 +87,17 @@
   grid-template-columns: 1fr 1fr;
 }
 
+@media (max-width: 720px) {
+  .viewport-grid.split {
+    grid-template-columns: 1fr;
+  }
+
+  .controls {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 .pane-label {
   position: absolute;
   bottom: 10px;
