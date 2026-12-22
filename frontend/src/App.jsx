@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SplitViewport } from "./components/SplitViewport";
 import { useWebRTC } from "./hooks/useWebRTC";
 import "./App.css";
 
@@ -24,6 +25,7 @@ function computeActionVector(keys) {
 
 export default function App() {
   const canvasRef = useRef(null);
+  const groundTruthRef = useRef(null);
   const videoRef = useRef(null);
   const [activeKeys, setActiveKeys] = useState(() => new Set());
   const [lastAction, setLastAction] = useState("idle");
@@ -198,45 +200,20 @@ export default function App() {
         </div>
       </header>
 
-      <section className={`viewport-grid ${viewMode}`}>
-        <div className="viewport">
-          {viewMode === "split" && (
-            <span className="pane-label">Imagined World (WebRTC)</span>
-          )}
-          <video ref={videoRef} muted playsInline hidden />
-          <canvas
-            ref={canvasRef}
-            width={resW}
-            height={resH}
-            className="world-canvas"
-          />
-          {isConnected ? (
-            <div className="hud-overlay">
-              <span>{fps} FPS</span>
-              <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
-              <span>{resolution}</span>
-              <span>{modelMode === "dit" ? "DiT" : "Dummy"}</span>
-            </div>
-          ) : (
-            <div className="canvas-placeholder">
-              <p>
-                {status === "connecting"
-                  ? "Negotiating WebRTC session..."
-                  : "Click Connect Stream to launch WorldForge"}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {viewMode === "split" && (
-          <div className="viewport">
-            <span className="pane-label">Ground Truth (Reference)</span>
-            <div className="canvas-placeholder">
-              <p>Ground Truth stream hooks in Week 3/4</p>
-            </div>
-          </div>
-        )}
-      </section>
+      <SplitViewport
+        viewMode={viewMode}
+        isConnected={isConnected}
+        status={status}
+        fps={fps}
+        latencyMs={latencyMs}
+        resolution={resolution}
+        modelMode={modelMode}
+        resW={resW}
+        resH={resH}
+        videoRef={videoRef}
+        canvasRef={canvasRef}
+        groundTruthRef={groundTruthRef}
+      />
 
       <section className="keypad-bar">
         <div className="keypad-left">
@@ -350,7 +327,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 13: Model mode & stream resolution selectors"}
+            : "Week 2 Day 14: SplitViewport component & responsive split-view layout"}
         </span>
       </footer>
 
