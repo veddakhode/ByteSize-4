@@ -32,6 +32,15 @@ recoveries: dict[RTCPeerConnection, PeerRecovery] = {}
 peer_channels: dict[str, list[Any]] = {}
 
 
+# --------------------------------------------------
+# DataChannel traffic limits
+# --------------------------------------------------
+
+DATACHANNEL_RATE_PER_SECOND = 60
+DATACHANNEL_BURST_LIMIT = 90
+DATACHANNEL_MAX_BUFFER_BYTES = 65536
+
+
 class OfferPayload(BaseModel):
     sdp: str
     type: str
@@ -43,12 +52,14 @@ def log_event(
     **fields: Any,
 ) -> None:
     """Write structured backend event logs."""
+
     payload = {
         "event": event,
         "peer_id": peer_id,
         "ts_ms": round(time.time() * 1000, 2),
         **fields,
     }
+
     logger.info(json.dumps(payload))
 
 
@@ -90,6 +101,95 @@ async def cleanup_peer(
 
 
 # --------------------------------------------------
+# DataChannel rate limiter
+# --------------------------------------------------
+
+class DataChannelRateLimiter:
+    """Limit incoming messages using a token bucket."""
+
+    def __init__(
+        self,
+        rate: float = DATACHANNEL_RATE_PER_SECOND,
+        capacity: int = DATACHANNEL_BURST_LIMIT,
+    ):
+        if rate <= 0 or capacity < 1:
+            raise ValueError("Invalid rate limit settings")
+
+        self.rate = rate
+        self.capacity = capacity
+        self.tokens = float(capacity)
+        self.updated_at = time.monotonic()
+        self.dropped = 0
+
+    def allow(self) -> bool:
+        """Return whether the next message is allowed."""
+
+        now = time.monotonic()
+        elapsed = now - self.updated_at
+        self.updated_at = now
+
+        # Refill tokens without exceeding the bucket capacity.
+        self.tokens = min(
+            self.capacity,
+            self.tokens + elapsed * self.rate,
+        )
+
+        if self.tokens < 1:
+            self.dropped += 1
+            return False
+
+        self.tokens -= 1
+        return True
+
+
+# --------------------------------------------------
+# DataChannel outgoing backpressure
+# --------------------------------------------------
+
+def send_datachannel_message(
+    channel: Any | None,
+    payload: str,
+    peer_id: str,
+) -> bool:
+    """Send only when the channel is open and has space."""
+
+    if channel is None:
+        return False
+
+    if channel.readyState != "open":
+        return False
+
+    buffered_bytes = channel.bufferedAmount
+    payload_bytes = len(payload.encode("utf-8"))
+
+    # Skip the send if it would exceed the buffer limit.
+    if (
+        buffered_bytes + payload_bytes
+        > DATACHANNEL_MAX_BUFFER_BYTES
+    ):
+        log_event(
+            "datachannel_backpressure",
+            peer_id,
+            label=channel.label,
+            buffered_bytes=buffered_bytes,
+        )
+        return False
+
+    try:
+        channel.send(payload)
+        return True
+
+    except Exception as exc:
+        log_event(
+            "datachannel_send_error",
+            peer_id,
+            label=channel.label,
+            error=str(exc),
+        )
+        return False
+
+
+# --------------------------------------------------
 # DataChannel message handling
 # --------------------------------------------------
 
@@ -127,7 +227,7 @@ async def handle_datachannel_message(
         return
 
     # --------------------------------------------------
-    # Ping / Pong
+    # Ping / Pong with outgoing backpressure
     # --------------------------------------------------
 
     if data.get("type") == "ping":
@@ -136,21 +236,22 @@ async def handle_datachannel_message(
         if (
             isinstance(ts, (int, float))
             and not isinstance(ts, bool)
-            and channel is not None
-            and channel.readyState == "open"
         ):
-            channel.send(
+            sent = send_datachannel_message(
+                channel,
                 json.dumps({
                     "type": "pong",
                     "ts": ts,
-                })
+                }),
+                peer_id,
             )
 
-            log_event(
-                "datachannel_pong",
-                peer_id,
-                ts=ts,
-            )
+            if sent:
+                log_event(
+                    "datachannel_pong",
+                    peer_id,
+                    ts=ts,
+                )
 
         return
 
@@ -272,7 +373,7 @@ async def handle_datachannel_message(
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Clean up active peer connections during server shutdown."""
+    """Clean up active peer connections during shutdown."""
 
     yield
 
@@ -501,6 +602,9 @@ async def offer(payload: OfferPayload):
             [],
         ).append(channel)
 
+        # Each channel has an independent rate limiter.
+        rate_limiter = DataChannelRateLimiter()
+
         log_event(
             "datachannel_created",
             peer_id,
@@ -523,10 +627,28 @@ async def offer(payload: OfferPayload):
                 "datachannel_closed",
                 peer_id,
                 label=channel.label,
+                dropped=rate_limiter.dropped,
             )
 
         @channel.on("message")
         def on_message(message):
+
+            # Limit traffic before creating an async task.
+            if not rate_limiter.allow():
+
+                # Avoid logging every dropped message.
+                if (
+                    rate_limiter.dropped == 1
+                    or rate_limiter.dropped % 100 == 0
+                ):
+                    log_event(
+                        "datachannel_rate_limited",
+                        peer_id,
+                        label=channel.label,
+                        dropped=rate_limiter.dropped,
+                    )
+
+                return
 
             asyncio.create_task(
                 handle_datachannel_message(
