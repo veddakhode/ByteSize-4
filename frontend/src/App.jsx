@@ -31,6 +31,7 @@ export default function App() {
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
   const [captureCount, setCaptureCount] = useState(0);
+  const [resetSignal, setResetSignal] = useState(0);
   const [showAudit, setShowAudit] = useState(true);
   const [viewMode, setViewMode] = useState("single");
   const [modelMode, setModelMode] = useState("dummy");
@@ -133,8 +134,18 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const link = document.createElement("a");
-    link.download = `worldforge-frame-${Date.now()}.png`;
-    link.href = canvas.toDataURL("image/png");
+    link.download = `worldforge-${viewMode}-${Date.now()}.png`;
+    if (viewMode === "split" && groundTruthRef.current) {
+      const merged = document.createElement("canvas");
+      merged.width = canvas.width * 2;
+      merged.height = canvas.height;
+      const ctx = merged.getContext("2d");
+      ctx.drawImage(canvas, 0, 0);
+      ctx.drawImage(groundTruthRef.current, canvas.width, 0);
+      link.href = merged.toDataURL("image/png");
+    } else {
+      link.href = canvas.toDataURL("image/png");
+    }
     link.click();
     setCaptureCount((count) => count + 1);
   };
@@ -210,6 +221,8 @@ export default function App() {
         modelMode={modelMode}
         resW={resW}
         resH={resH}
+        activeVector={activeVector}
+        resetSignal={resetSignal}
         videoRef={videoRef}
         canvasRef={canvasRef}
         groundTruthRef={groundTruthRef}
@@ -317,6 +330,7 @@ export default function App() {
             className="btn secondary"
             onClick={() => {
               resetWorld();
+              setResetSignal((n) => n + 1);
               setLastAction("RESET [0, 0]");
             }}
             disabled={!channelReady}
@@ -327,7 +341,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 2 Day 14: SplitViewport component & responsive split-view layout"}
+            : "Week 3 Day 15: Live Ground Truth reference & side-by-side capture"}
         </span>
       </footer>
 
