@@ -1,7 +1,7 @@
 import asyncio
 import time
 from fractions import Fraction
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -90,8 +90,6 @@ class WorldTrack(VideoStreamTrack):
         self.frame_count += 1
 
         frame.pts = self._pts
-
-        # PyAV requires a Fraction, not a string.
         frame.time_base = Fraction(1, 90000)
 
         return frame
@@ -121,8 +119,13 @@ class PlayerWorldTrack(WorldTrack):
 
         self.x, self.y = self._center_coords()
 
-        # Optional callback for structured latency logging.
-        self.on_latency_measured = None
+        # Callback for structured latency logging.
+        self.on_latency_measured: Callable[[float], None] | None = None
+
+        # Callback for metadata transmission.
+        self.on_frame_metadata: (
+            Callable[[dict[str, Any]], None] | None
+        ) = None
 
     def _center_coords(self) -> tuple[int, int]:
         """Return the centered player coordinates."""
@@ -211,7 +214,6 @@ class PlayerWorldTrack(WorldTrack):
             self.last_action = key
             self.last_action_ms = time.perf_counter() * 1000.0
 
-            # Track the latest accepted action until a frame is ready.
             self._pending_action_ms = self.last_action_ms
 
             return self.x, self.y
@@ -234,7 +236,7 @@ class PlayerWorldTrack(WorldTrack):
             return self.x, self.y
 
     async def recv(self) -> VideoFrame:
-        """Generate a frame and measure pending action latency."""
+        """Generate a frame and report metadata when requested."""
 
         frame = await super().recv()
 
@@ -274,7 +276,7 @@ class PlayerWorldTrack(WorldTrack):
             out_frame.pts = frame.pts
             out_frame.time_base = frame.time_base
 
-            # Measure only when an action is waiting for a frame.
+            # Measure action-to-frame latency.
             if self._pending_action_ms is not None:
                 frame_time_ms = time.perf_counter() * 1000.0
 
@@ -285,10 +287,15 @@ class PlayerWorldTrack(WorldTrack):
 
                 self._pending_action_ms = None
 
-                # Notify the backend logging handler.
                 if self.on_latency_measured is not None:
                     self.on_latency_measured(
                         self.action_to_frame_ms
                     )
+
+            # Send metadata to the backend callback.
+            if self.on_frame_metadata is not None:
+                self.on_frame_metadata(
+                    self.get_capture_metadata()
+                )
 
             return out_frame

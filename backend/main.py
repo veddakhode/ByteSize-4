@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -30,6 +30,9 @@ peer_tracks: dict[str, PlayerWorldTrack] = {}
 peer_by_pc: dict[RTCPeerConnection, str] = {}
 recoveries: dict[RTCPeerConnection, PeerRecovery] = {}
 peer_channels: dict[str, list[Any]] = {}
+
+peer_modes: dict[str, str] = {}
+VALID_MODES = {"neural", "metadata"}
 
 
 # --------------------------------------------------
@@ -82,6 +85,7 @@ async def cleanup_peer(
     peer_by_pc.pop(pc, None)
     peer_tracks.pop(peer_id, None)
     peer_channels.pop(peer_id, None)
+    peer_modes.pop(peer_id, None)
 
     log_event(
         "peer_cleanup",
@@ -128,7 +132,6 @@ class DataChannelRateLimiter:
         elapsed = now - self.updated_at
         self.updated_at = now
 
-        # Refill tokens without exceeding the bucket capacity.
         self.tokens = min(
             self.capacity,
             self.tokens + elapsed * self.rate,
@@ -162,7 +165,6 @@ def send_datachannel_message(
     buffered_bytes = channel.bufferedAmount
     payload_bytes = len(payload.encode("utf-8"))
 
-    # Skip the send if it would exceed the buffer limit.
     if (
         buffered_bytes + payload_bytes
         > DATACHANNEL_MAX_BUFFER_BYTES
@@ -190,6 +192,33 @@ def send_datachannel_message(
 
 
 # --------------------------------------------------
+# Send frame metadata
+# --------------------------------------------------
+
+def send_frame_metadata(
+    peer_id: str,
+    metadata: dict[str, Any],
+) -> None:
+    """Send frame metadata only when metadata mode is active."""
+
+    if peer_modes.get(peer_id) != "metadata":
+        return
+
+    message = json.dumps({
+        "type": "frame_metadata",
+        "mode": "metadata",
+        "data": metadata,
+    })
+
+    for channel in peer_channels.get(peer_id, []):
+        send_datachannel_message(
+            channel,
+            message,
+            peer_id,
+        )
+
+
+# --------------------------------------------------
 # DataChannel message handling
 # --------------------------------------------------
 
@@ -199,7 +228,7 @@ async def handle_datachannel_message(
     message: str | bytes,
     channel: Any | None = None,
 ) -> None:
-    """Handle ping, reset and player movement messages."""
+    """Handle mode, ping, reset and movement messages."""
 
     raw = (
         message.decode("utf-8", errors="replace")
@@ -207,7 +236,6 @@ async def handle_datachannel_message(
         else message
     )
 
-    # Parse JSON.
     try:
         data = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
@@ -227,7 +255,53 @@ async def handle_datachannel_message(
         return
 
     # --------------------------------------------------
-    # Ping / Pong with outgoing backpressure
+    # Runtime mode switching
+    # --------------------------------------------------
+
+    if data.get("type") == "mode":
+        requested_mode = data.get("mode")
+
+        if (
+            not isinstance(requested_mode, str)
+            or requested_mode not in VALID_MODES
+        ):
+            log_event(
+                "datachannel_invalid_mode",
+                peer_id,
+                requested_mode=requested_mode,
+            )
+
+            send_datachannel_message(
+                channel,
+                json.dumps({
+                    "type": "mode_error",
+                    "detail": "Mode must be neural or metadata",
+                }),
+                peer_id,
+            )
+            return
+
+        peer_modes[peer_id] = requested_mode
+
+        send_datachannel_message(
+            channel,
+            json.dumps({
+                "type": "mode_changed",
+                "mode": requested_mode,
+            }),
+            peer_id,
+        )
+
+        log_event(
+            "peer_mode_changed",
+            peer_id,
+            mode=requested_mode,
+            source="datachannel",
+        )
+        return
+
+    # --------------------------------------------------
+    # Ping / Pong
     # --------------------------------------------------
 
     if data.get("type") == "ping":
@@ -339,7 +413,6 @@ async def handle_datachannel_message(
         return
 
     action = raw_action.strip().lower()
-
     track = peer_tracks.get(peer_id)
 
     if track is not None:
@@ -484,13 +557,13 @@ async def stats():
         else:
             datachannel_status = "unknown"
 
-        # Include the latest measured latency for this peer.
         peers.append({
             "peer_id": peer_id,
             "connection_state": pc.connectionState,
             "ice_connection_state": pc.iceConnectionState,
             "datachannel_status": datachannel_status,
             "datachannels": datachannels,
+            "mode": peer_modes.get(peer_id, "neural"),
             "action_to_frame_ms": (
                 track.action_to_frame_ms
                 if track is not None
@@ -516,17 +589,36 @@ async def stats():
 # --------------------------------------------------
 
 @app.post("/offer")
-async def offer(payload: OfferPayload):
-    """Create a WebRTC peer connection and return its answer."""
+async def offer(
+    payload: OfferPayload,
+    mode: str = "neural",
+):
+    """
+    Create a WebRTC connection.
+
+    Neural mode:
+        Existing video streaming is maintained as a placeholder
+        for future DiT model integration.
+
+    Metadata mode:
+        Existing video streaming continues and frame metadata
+        is additionally transmitted through the DataChannel.
+    """
+
+    if mode not in VALID_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="Mode must be neural or metadata",
+        )
 
     peer_id = str(uuid.uuid4())
+    peer_modes[peer_id] = mode
 
     pc = RTCPeerConnection()
 
     pcs.add(pc)
     peer_by_pc[pc] = peer_id
 
-    # Create a five-second peer recovery manager.
     recovery = PeerRecovery(
         pc=pc,
         peer_id=peer_id,
@@ -536,10 +628,31 @@ async def offer(payload: OfferPayload):
 
     recoveries[pc] = recovery
 
-    # Create the player's video track.
-    track = PlayerWorldTrack()
+    # --------------------------------------------------
+    # Video mode implementation
+    # --------------------------------------------------
 
-    # Report measured latency as a structured log event.
+    if mode == "neural":
+        # Neural mode currently uses the existing video track.
+        # Future DiT inference can replace this implementation
+        # when the distilled model weights are available.
+        track = PlayerWorldTrack()
+
+    elif mode == "metadata":
+        # Metadata mode keeps normal video streaming active.
+        # Frame metadata is additionally sent through DataChannel.
+        track = PlayerWorldTrack()
+
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported video mode",
+        )
+
+    # --------------------------------------------------
+    # Track callbacks
+    # --------------------------------------------------
+
     def on_latency_measured(latency_ms: float) -> None:
         log_event(
             "action_to_frame_latency",
@@ -551,12 +664,21 @@ async def offer(payload: OfferPayload):
 
     track.on_latency_measured = on_latency_measured
 
+    def on_frame_metadata(metadata: dict[str, Any]) -> None:
+        send_frame_metadata(
+            peer_id,
+            metadata,
+        )
+
+    track.on_frame_metadata = on_frame_metadata
+
     peer_tracks[peer_id] = track
 
     log_event(
         "peer_created",
         peer_id,
         active_peers=len(pcs),
+        mode=mode,
     )
 
     # --------------------------------------------------
@@ -602,7 +724,6 @@ async def offer(payload: OfferPayload):
             [],
         ).append(channel)
 
-        # Each channel has an independent rate limiter.
         rate_limiter = DataChannelRateLimiter()
 
         log_event(
@@ -620,6 +741,15 @@ async def offer(payload: OfferPayload):
                 label=channel.label,
             )
 
+            send_datachannel_message(
+                channel,
+                json.dumps({
+                    "type": "mode_changed",
+                    "mode": peer_modes.get(peer_id, "neural"),
+                }),
+                peer_id,
+            )
+
         @channel.on("close")
         def on_channel_close():
 
@@ -633,10 +763,8 @@ async def offer(payload: OfferPayload):
         @channel.on("message")
         def on_message(message):
 
-            # Limit traffic before creating an async task.
             if not rate_limiter.allow():
 
-                # Avoid logging every dropped message.
                 if (
                     rate_limiter.dropped == 1
                     or rate_limiter.dropped % 100 == 0
@@ -681,6 +809,7 @@ async def offer(payload: OfferPayload):
         log_event(
             "offer_answer_created",
             peer_id,
+            mode=peer_modes.get(peer_id, mode),
         )
 
         return {
@@ -689,7 +818,6 @@ async def offer(payload: OfferPayload):
         }
 
     except Exception as exc:
-
         log_event(
             "offer_processing_error",
             peer_id,
