@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 export function SplitViewport({
   viewMode,
   isConnected,
@@ -8,10 +10,66 @@ export function SplitViewport({
   modelMode,
   resW,
   resH,
+  activeVector,
+  resetSignal,
   videoRef,
   canvasRef,
   groundTruthRef,
 }) {
+  const posRef = useRef({ x: 0.5, y: 0.5 });
+  const vecRef = useRef(activeVector);
+  vecRef.current = activeVector;
+
+  useEffect(() => {
+    posRef.current = { x: 0.5, y: 0.5 };
+  }, [resetSignal]);
+
+  useEffect(() => {
+    if (viewMode !== "split") return;
+    let rafId = null;
+
+    const renderReference = () => {
+      const canvas = groundTruthRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        const [vx, vy] = vecRef.current;
+        const speed = 0.008;
+        posRef.current.x = Math.min(0.92, Math.max(0.08, posRef.current.x + vx * speed));
+        posRef.current.y = Math.min(0.92, Math.max(0.08, posRef.current.y - vy * speed));
+
+        ctx.fillStyle = "#060b14";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.strokeStyle = "#1e293b";
+        ctx.lineWidth = 1;
+        for (let gx = 0; gx < canvas.width; gx += 32) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, canvas.height);
+          ctx.stroke();
+        }
+        for (let gy = 0; gy < canvas.height; gy += 32) {
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(canvas.width, gy);
+          ctx.stroke();
+        }
+
+        const boxSize = Math.max(18, Math.round(canvas.width * 0.08));
+        const px = Math.round(posRef.current.x * canvas.width - boxSize / 2);
+        const py = Math.round(posRef.current.y * canvas.height - boxSize / 2);
+        ctx.fillStyle = "#10b981";
+        ctx.fillRect(px, py, boxSize, boxSize);
+      }
+      rafId = requestAnimationFrame(renderReference);
+    };
+
+    rafId = requestAnimationFrame(renderReference);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [groundTruthRef, viewMode]);
+
   return (
     <section className={`viewport-grid ${viewMode}`}>
       <div className="viewport">
@@ -52,8 +110,11 @@ export function SplitViewport({
             height={resH}
             className="world-canvas"
           />
-          <div className="canvas-placeholder">
-            <p>Ground Truth stream hooks in Week 3/4</p>
+          <div className="hud-overlay">
+            <span>REF</span>
+            <span>
+              [{activeVector[0]}, {activeVector[1]}]
+            </span>
           </div>
         </div>
       )}
