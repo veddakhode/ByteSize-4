@@ -1,6 +1,7 @@
 import asyncio
 import time
-from typing import Any
+from fractions import Fraction
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -31,31 +32,48 @@ class WorldTrack(VideoStreamTrack):
 
         self._pts = 0
         self.frame_count = 0
+
         self.last_action: str | None = None
         self.last_action_ms: float | None = None
+
+        self.action_to_frame_ms: float | None = None
+        self._pending_action_ms: float | None = None
+
         self.x = 0
         self.y = 0
 
     def get_snapshot(self) -> dict[str, Any]:
-        """Return a debugging snapshot of current position and frame count."""
+        """Return current position, frame and latency information."""
+
         return {
-            "position": {"x": self.x, "y": self.y},
+            "position": {
+                "x": self.x,
+                "y": self.y,
+            },
             "last_action": self.last_action,
             "last_action_ms": self.last_action_ms,
+            "action_to_frame_ms": self.action_to_frame_ms,
             "frame_count": self.frame_count,
         }
 
     async def reset(self) -> None:
-        """Reset frame and position state."""
+        """Reset frame, position and latency state."""
+
         self._pts = 0
         self.frame_count = 0
+
         self.x = 0
         self.y = 0
+
         self.last_action = "RESET"
         self.last_action_ms = time.perf_counter() * 1000.0
 
+        self.action_to_frame_ms = None
+        self._pending_action_ms = None
+
     async def recv(self) -> VideoFrame:
-        """Generate a video frame using the configured resolution and FPS."""
+        """Generate a video frame using the configured settings."""
+
         await asyncio.sleep(1 / self.fps)
 
         frame_bgr = np.zeros(
@@ -72,13 +90,13 @@ class WorldTrack(VideoStreamTrack):
         self.frame_count += 1
 
         frame.pts = self._pts
-        frame.time_base = "1/90000"
+        frame.time_base = Fraction(1, 90000)
 
         return frame
 
 
 class PlayerWorldTrack(WorldTrack):
-    """Video track that supports W/A/S/D and RESET actions."""
+    """Video track supporting W/A/S/D and RESET actions."""
 
     def __init__(
         self,
@@ -96,13 +114,22 @@ class PlayerWorldTrack(WorldTrack):
 
         self.square_size = square_size
         self.step = step
+
         self._lock = asyncio.Lock()
 
-        # Start the player square in the center.
-        self.x = max(0, (self.width - self.square_size) // 2)
-        self.y = max(0, (self.height - self.square_size) // 2)
+        self.x, self.y = self._center_coords()
+
+        # Callback for structured latency logging.
+        self.on_latency_measured: Callable[[float], None] | None = None
+
+        # Callback for metadata transmission.
+        self.on_frame_metadata: (
+            Callable[[dict[str, Any]], None] | None
+        ) = None
 
     def _center_coords(self) -> tuple[int, int]:
+        """Return the centered player coordinates."""
+
         return (
             max(0, (self.width - self.square_size) // 2),
             max(0, (self.height - self.square_size) // 2),
@@ -110,13 +137,18 @@ class PlayerWorldTrack(WorldTrack):
 
     def get_snapshot(self) -> dict[str, Any]:
         """Return player position, action and frame information."""
+
         max_x = max(0, self.width - self.square_size)
         max_y = max(0, self.height - self.square_size)
 
         return {
-            "position": {"x": self.x, "y": self.y},
+            "position": {
+                "x": self.x,
+                "y": self.y,
+            },
             "last_action": self.last_action,
             "last_action_ms": self.last_action_ms,
+            "action_to_frame_ms": self.action_to_frame_ms,
             "frame_count": self.frame_count,
             "square_size": self.square_size,
             "step": self.step,
@@ -128,11 +160,16 @@ class PlayerWorldTrack(WorldTrack):
 
     def get_capture_metadata(self) -> dict[str, Any]:
         """Return lightweight frame capture metadata."""
+
         return {
             "frame_count": self.frame_count,
-            "position": {"x": self.x, "y": self.y},
+            "position": {
+                "x": self.x,
+                "y": self.y,
+            },
             "last_action": self.last_action,
             "last_action_ms": self.last_action_ms,
+            "action_to_frame_ms": self.action_to_frame_ms,
         }
 
     async def handle_action(
@@ -154,12 +191,16 @@ class PlayerWorldTrack(WorldTrack):
 
         if key == "W":
             dy = -self.step
+
         elif key == "S":
             dy = self.step
+
         elif key == "A":
             dx = -self.step
+
         elif key == "D":
             dx = self.step
+
         else:
             return self.x, self.y
 
@@ -173,22 +214,30 @@ class PlayerWorldTrack(WorldTrack):
             self.last_action = key
             self.last_action_ms = time.perf_counter() * 1000.0
 
+            self._pending_action_ms = self.last_action_ms
+
             return self.x, self.y
 
     async def reset(self) -> tuple[int, int]:
-        """Reset the player square to the center."""
+        """Reset the player square and clear latency state."""
+
         async with self._lock:
             self._pts = 0
             self.frame_count = 0
+
             self.last_action = "RESET"
             self.last_action_ms = time.perf_counter() * 1000.0
+
+            self.action_to_frame_ms = None
+            self._pending_action_ms = None
 
             self.x, self.y = self._center_coords()
 
             return self.x, self.y
 
     async def recv(self) -> VideoFrame:
-        """Generate a frame and draw the player square."""
+        """Generate a frame and report metadata when requested."""
+
         frame = await super().recv()
 
         img = frame.to_ndarray(format="bgr24")
@@ -205,10 +254,9 @@ class PlayerWorldTrack(WorldTrack):
             self.x = min(max(0, self.x), max_x)
             self.y = min(max(0, self.y), max_y)
 
-            self.frame_count += 1
-
             x1 = int(self.x)
             y1 = int(self.y)
+
             x2 = int(self.x + self.square_size)
             y2 = int(self.y + self.square_size)
 
@@ -220,12 +268,34 @@ class PlayerWorldTrack(WorldTrack):
                 thickness=-1,
             )
 
-        out_frame = VideoFrame.from_ndarray(
-            img,
-            format="bgr24",
-        )
+            out_frame = VideoFrame.from_ndarray(
+                img,
+                format="bgr24",
+            )
 
-        out_frame.pts = frame.pts
-        out_frame.time_base = frame.time_base
+            out_frame.pts = frame.pts
+            out_frame.time_base = frame.time_base
 
-        return out_frame
+            # Measure action-to-frame latency.
+            if self._pending_action_ms is not None:
+                frame_time_ms = time.perf_counter() * 1000.0
+
+                self.action_to_frame_ms = round(
+                    frame_time_ms - self._pending_action_ms,
+                    2,
+                )
+
+                self._pending_action_ms = None
+
+                if self.on_latency_measured is not None:
+                    self.on_latency_measured(
+                        self.action_to_frame_ms
+                    )
+
+            # Send metadata to the backend callback.
+            if self.on_frame_metadata is not None:
+                self.on_frame_metadata(
+                    self.get_capture_metadata()
+                )
+
+            return out_frame

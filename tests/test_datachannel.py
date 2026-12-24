@@ -10,6 +10,8 @@ import backend.main as main_mod
 async def test_ping_sends_pong_with_same_timestamp():
     channel = MagicMock()
     channel.readyState = "open"
+    channel.bufferedAmount = 0
+    channel.label = "control"
 
     timestamp = 1234.5
     message = json.dumps({
