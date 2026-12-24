@@ -36,6 +36,18 @@ VALID_MODES = {"neural", "metadata"}
 
 
 # --------------------------------------------------
+# Model status
+# --------------------------------------------------
+
+model_status: dict[str, Any] = {
+    "loaded": False,
+    "model_type": None,
+    "device": None,
+    "inference_steps": 0,
+}
+
+
+# --------------------------------------------------
 # DataChannel traffic limits
 # --------------------------------------------------
 
@@ -499,6 +511,20 @@ async def health():
         "status": "ok",
         "service": "worldforge-backend",
     }
+# --------------------------------------------------
+# Model status endpoint
+# --------------------------------------------------
+
+@app.get("/model/status")
+async def get_model_status():
+    """Return current model loading and inference status."""
+
+    return {
+        "loaded": model_status["loaded"],
+        "model_type": model_status["model_type"],
+        "device": model_status["device"],
+        "inference_steps": model_status["inference_steps"],
+    }
 
 
 # --------------------------------------------------
@@ -816,6 +842,28 @@ async def offer(
             "sdp": pc.localDescription.sdp,
             "type": pc.localDescription.type,
         }
+    except Exception as exc:
+        log_event(
+            "offer_error",
+            peer_id,
+            error=str(exc),
+        )
+
+        recovery = recoveries.get(pc)
+
+        if recovery is not None:
+            await recovery.shutdown()
+
+        await cleanup_peer(
+            pc,
+            peer_id=peer_id,
+            reason="offer_failed",
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to process WebRTC offer",
+        ) from exc
 
     except Exception as exc:
         log_event(

@@ -13,6 +13,10 @@ def client():
     return TestClient(main_mod.app)
 
 
+# --------------------------------------------------
+# Stats endpoint tests
+# --------------------------------------------------
+
 def test_stats_without_peers(client):
     with (
         patch.object(main_mod, "pcs", set()),
@@ -22,6 +26,7 @@ def test_stats_without_peers(client):
         response = client.get("/stats")
 
     assert response.status_code == 200
+
     data = response.json()
 
     assert data["status"] == "ok"
@@ -42,11 +47,16 @@ def test_stats_with_open_datachannel(client):
     with (
         patch.object(main_mod, "pcs", {pc}),
         patch.object(main_mod, "peer_by_pc", {pc: "peer-test"}),
-        patch.object(main_mod, "peer_channels", {"peer-test": [channel]}),
+        patch.object(
+            main_mod,
+            "peer_channels",
+            {"peer-test": [channel]},
+        ),
     ):
         response = client.get("/stats")
 
     assert response.status_code == 200
+
     data = response.json()
 
     assert data["active_peers"] == 1
@@ -68,15 +78,25 @@ def test_stats_with_closed_datachannel(client):
     with (
         patch.object(main_mod, "pcs", {pc}),
         patch.object(main_mod, "peer_by_pc", {pc: "peer-closed"}),
-        patch.object(main_mod, "peer_channels", {"peer-closed": [channel]}),
+        patch.object(
+            main_mod,
+            "peer_channels",
+            {"peer-closed": [channel]},
+        ),
     ):
         response = client.get("/stats")
+
+    assert response.status_code == 200
 
     data = response.json()
 
     assert data["open_datachannels"] == 0
     assert data["peers"][0]["datachannel_status"] == "closed"
 
+
+# --------------------------------------------------
+# Peer recovery tests
+# --------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_recovery_cleanup_after_disconnect():
@@ -85,10 +105,14 @@ async def test_recovery_cleanup_after_disconnect():
     cleanup = AsyncMock()
 
     recovery = PeerRecovery(
-        pc, "peer-test", cleanup, grace_period=0.05
+        pc,
+        "peer-test",
+        cleanup,
+        grace_period=0.05,
     )
 
     recovery.connection_changed("disconnected")
+
     assert recovery.pending
 
     await asyncio.sleep(0.1)
@@ -104,11 +128,15 @@ async def test_reconnection_cancels_recovery():
     cleanup = AsyncMock()
 
     recovery = PeerRecovery(
-        pc, "peer-test", cleanup, grace_period=0.2
+        pc,
+        "peer-test",
+        cleanup,
+        grace_period=0.2,
     )
 
     recovery.connection_changed("disconnected")
     recovery.connection_changed("connected")
+
     pc.connectionState = "connected"
 
     await asyncio.sleep(0.25)
@@ -125,10 +153,14 @@ async def test_failed_or_closed_peer_cleanup(state):
     cleanup = AsyncMock()
 
     recovery = PeerRecovery(
-        pc, "peer-test", cleanup, grace_period=5
+        pc,
+        "peer-test",
+        cleanup,
+        grace_period=5,
     )
 
     recovery.connection_changed(state)
+
     await asyncio.sleep(0)
 
     cleanup.assert_awaited_once()
@@ -142,13 +174,71 @@ async def test_shutdown_cancels_pending_recovery():
     cleanup = AsyncMock()
 
     recovery = PeerRecovery(
-        pc, "peer-test", cleanup, grace_period=5
+        pc,
+        "peer-test",
+        cleanup,
+        grace_period=5,
     )
 
     recovery.connection_changed("disconnected")
+
     assert recovery.pending
 
     await recovery.shutdown()
 
     cleanup.assert_not_awaited()
     assert not recovery.pending
+
+
+# --------------------------------------------------
+# Model status endpoint tests
+# --------------------------------------------------
+
+def test_model_status_when_model_is_not_loaded(client):
+    expected_status = {
+        "loaded": False,
+        "model_type": None,
+        "device": None,
+        "inference_steps": 0,
+    }
+
+    with patch.dict(
+        main_mod.model_status,
+        expected_status,
+        clear=True,
+    ):
+        response = client.get("/model/status")
+
+    assert response.status_code == 200
+    assert response.json() == expected_status
+
+
+@pytest.mark.parametrize(
+    "model_type,device,inference_steps",
+    [
+        ("DiT", "cpu", 20),
+        ("DiT", "cuda", 20),
+    ],
+)
+def test_model_status_when_model_is_loaded(
+    client,
+    model_type,
+    device,
+    inference_steps,
+):
+    expected_status = {
+        "loaded": True,
+        "model_type": model_type,
+        "device": device,
+        "inference_steps": inference_steps,
+    }
+
+    with patch.dict(
+        main_mod.model_status,
+        expected_status,
+        clear=True,
+    ):
+        response = client.get("/model/status")
+
+    assert response.status_code == 200
+    assert response.json() == expected_status
