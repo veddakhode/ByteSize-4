@@ -111,7 +111,8 @@ export function SplitViewport({
             className="world-canvas"
           />
           <div className="hud-overlay">
-            <span>REF</span>
+            <span>REF · 60 FPS</span>
+            <span>Ground Truth</span>
             <span>
               [{activeVector[0]}, {activeVector[1]}]
             </span>
