@@ -104,8 +104,17 @@ export default function App() {
 
       const key = normalizeActionKey(event.key);
       if (!key) {
-        if (pressed && event.key.toUpperCase() === "V") {
-          setViewMode((m) => (m === "single" ? "split" : "single"));
+        if (pressed) {
+          const upper = event.key.toUpperCase();
+          if (upper === "V") {
+            setViewMode((m) => (m === "single" ? "split" : "single"));
+          } else if (upper === "R" && channelReady) {
+            resetWorld();
+            setResetSignal((n) => n + 1);
+            setLastAction("RESET [0, 0]");
+          } else if (upper === "C" && isConnected) {
+            captureFrame();
+          }
         }
         return;
       }
@@ -263,7 +272,9 @@ export default function App() {
                 ? `HOLDING [${activeVector[0]}, ${activeVector[1]}]`
                 : "IDLE [0, 0]"}
             </span>
-            <span className="legend-text">W/A/S/D or Arrows · V: Split View</span>
+            <span className="legend-text">
+              W/A/S/D or Arrows · V: Split · R: Reset · C: Capture
+            </span>
           </div>
         </div>
         <div className="action-readout">
@@ -341,7 +352,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 3 Day 15: Live Ground Truth reference & side-by-side capture"}
+            : "Week 3 Day 16: Per-pane HUD badges & R/C/V keyboard shortcuts"}
         </span>
       </footer>
 
