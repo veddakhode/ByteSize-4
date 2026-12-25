@@ -44,6 +44,7 @@ export default function App() {
     iceState,
     channelReady,
     fps,
+    paused,
     latencyMs,
     backendOnline,
     backendStats,
@@ -53,6 +54,7 @@ export default function App() {
     sendAction,
     sendPing,
     resetWorld,
+    togglePause,
     checkBackendHealth,
     fetchBackendStats,
   } = useWebRTC({ canvasRef, videoRef });
@@ -114,6 +116,9 @@ export default function App() {
             setLastAction("RESET [0, 0]");
           } else if (upper === "C" && isConnected) {
             captureFrame();
+          } else if (event.code === "Space" && isConnected) {
+            event.preventDefault();
+            togglePause();
           }
         }
         return;
@@ -223,6 +228,7 @@ export default function App() {
       <SplitViewport
         viewMode={viewMode}
         isConnected={isConnected}
+        paused={paused}
         status={status}
         fps={fps}
         latencyMs={latencyMs}
@@ -273,7 +279,7 @@ export default function App() {
                 : "IDLE [0, 0]"}
             </span>
             <span className="legend-text">
-              W/A/S/D or Arrows · V: Split · R: Reset · C: Capture
+              W/A/S/D or Arrows · V: Split · R: Reset · C: Capture · Space: Pause
             </span>
           </div>
         </div>
@@ -317,6 +323,13 @@ export default function App() {
           )}
           <button
             className="btn secondary"
+            onClick={togglePause}
+            disabled={!isConnected}
+          >
+            {paused ? "Resume" : "Pause"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={captureFrame}
             disabled={!isConnected}
             title="Download current canvas frame as PNG for Mid-Review audit"
@@ -352,7 +365,7 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 3 Day 16: Per-pane HUD badges & R/C/V keyboard shortcuts"}
+            : "Week 3 Day 17: Inference-step HUD badges & Space Pause/Resume"}
         </span>
       </footer>
 
