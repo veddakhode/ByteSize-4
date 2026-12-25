@@ -1,3 +1,4 @@
+import importlib
 import logging
 import os
 from pathlib import Path
@@ -30,8 +31,7 @@ def load_world_model(
         return None
 
     try:
-        import torch
-
+        torch = importlib.import_module("torch")
         checkpoint = torch.load(path, map_location=device)
         logger.info("Loaded world model checkpoint from '%s' on '%s'.", path, device)
         return {
