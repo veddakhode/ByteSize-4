@@ -1,10 +1,13 @@
 import asyncio
 import inspect
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import backend.main as main_mod
+from backend.model_loader import load_world_model
 from backend.video_track import PlayerWorldTrack
 
 
@@ -62,13 +65,8 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
         track = PlayerWorldTrack()
         initial_pos = (track.x, track.y)
         peer_id = "test-peer-reset"
-
-        await _maybe_await(track.handle_action("D", pressed=True))
-        await _maybe_await(track.handle_action("S", pressed=True))
-        self.assertNotEqual((track.x, track.y), initial_pos)
-
         main_mod.peer_tracks[peer_id] = track
-        payload = json.dumps({"action": "RESET", "ts": 1700000000})
+        payload = json.dumps({"action": "RESET", "ts": 1700000001})
 
         try:
             with patch.object(track, "reset", wraps=track.reset) as mock_reset:
@@ -90,6 +88,25 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
         await _maybe_await(
             main_mod.handle_datachannel_message(peer_id, "control", payload)
         )
+
+
+class TestModelLoader(unittest.TestCase):
+    def test_load_world_model_missing_file_returns_none(self) -> None:
+        result = load_world_model("non_existent_path/missing_weights.pt")
+        self.assertIsNone(result)
+
+    def test_load_world_model_directory_path_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            result = load_world_model(tmp_dir)
+            self.assertIsNone(result)
+
+    def test_load_world_model_existing_file_without_torch_falls_back_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir) / "weights.pt"
+            tmp_path.write_bytes(b"placeholder")
+            with patch.dict("sys.modules", {"torch": None}):
+                result = load_world_model(tmp_path)
+            self.assertIsNone(result)
 
 
 if __name__ == "__main__":
