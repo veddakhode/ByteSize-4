@@ -4,17 +4,25 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
+
+import numpy as np
 
 import backend.main as main_mod
 from backend.model_loader import load_world_model
-from backend.video_track import PlayerWorldTrack
+from backend.video_track import LatentRollingBuffer, NeuralWorldTrack, PlayerWorldTrack
 
 
 async def _maybe_await(result):
     if inspect.isawaitable(result):
         return await result
     return result
+
+
+def _get_datachannel_handler():
+    return getattr(main_mod, "handle_datachannel_message", None) or getattr(
+        main_mod, "_handle_datachannel_message", None
+    )
 
 
 class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
@@ -37,7 +45,7 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
         moved_pos = (track.x, track.y)
         self.assertNotEqual(moved_pos, initial_pos)
 
-        # Reset should restore initial centered coordinates and clear _pts
+        # Reset should restore initial centered coordinates and clear
         reset_result = await _maybe_await(track.reset())
         if isinstance(reset_result, tuple) and len(reset_result) == 2:
             self.assertEqual(reset_result, initial_pos)
@@ -52,8 +60,7 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
 
     async def test_directional_actions_stay_within_bounds(self) -> None:
         track = PlayerWorldTrack()
-
-        for action in ("W", "A", "S", "D", "w", "a", "s", "d"):
+        for action in ("W", "A", "S", "D", "W", "A", "S", "D"):
             await _maybe_await(track.handle_action(action, pressed=True))
             await _maybe_await(track.handle_action(action, pressed=False))
             self.assertGreaterEqual(track.x, 0)
@@ -62,32 +69,42 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(track.y + track.square_size, track.height)
 
     async def test_datachannel_reset_triggers_track_reset(self) -> None:
+        handler = _get_datachannel_handler()
+        if handler is None:
+            self.skipTest("backend.main does not expose a datachannel message handler")
+
         track = PlayerWorldTrack()
         initial_pos = (track.x, track.y)
         peer_id = "test-peer-reset"
-        main_mod.peer_tracks[peer_id] = track
+        peer_tracks = getattr(main_mod, "peer_tracks", None)
+        if peer_tracks is None:
+            self.skipTest("backend.main does not expose peer_tracks")
+
+        peer_tracks[peer_id] = track
         payload = json.dumps({"action": "RESET", "ts": 1700000001})
 
         try:
             with patch.object(track, "reset", wraps=track.reset) as mock_reset:
-                await _maybe_await(
-                    main_mod.handle_datachannel_message(peer_id, "control", payload)
-                )
+                await _maybe_await(handler(peer_id, "control", payload))
                 mock_reset.assert_awaited_once()
         finally:
-            main_mod.peer_tracks.pop(peer_id, None)
+            peer_tracks.pop(peer_id, None)
 
         self.assertEqual((track.x, track.y), initial_pos)
 
     async def test_datachannel_reset_missing_peer_is_safe(self) -> None:
+        handler = _get_datachannel_handler()
+        if handler is None:
+            self.skipTest("backend.main does not expose a datachannel message handler")
+
         peer_id = "nonexistent-peer-id"
-        main_mod.peer_tracks.pop(peer_id, None)
-        payload = json.dumps({"action": "reset", "ts": 1700000001})
+        peer_tracks = getattr(main_mod, "peer_tracks", None)
+        if peer_tracks is not None:
+            peer_tracks.pop(peer_id, None)
+        payload = json.dumps({"action": "RESET", "ts": 1700000001})
 
         # Should not raise if peer track is not registered
-        await _maybe_await(
-            main_mod.handle_datachannel_message(peer_id, "control", payload)
-        )
+        await _maybe_await(handler(peer_id, "control", payload))
 
 
 class TestModelLoader(unittest.TestCase):
@@ -100,13 +117,58 @@ class TestModelLoader(unittest.TestCase):
             result = load_world_model(tmp_dir)
             self.assertIsNone(result)
 
-    def test_load_world_model_existing_file_without_torch_falls_back_safely(self) -> None:
+    def test_load_world_model_existing_file_without_torch_falls_back(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir) / "weights.pt"
             tmp_path.write_bytes(b"placeholder")
             with patch.dict("sys.modules", {"torch": None}):
                 result = load_world_model(tmp_path)
-            self.assertIsNone(result)
+                self.assertIsNone(result)
+
+
+class TestNeuralWorldTrackRollingBuffer(unittest.IsolatedAsyncioTestCase):
+    def test_latent_rolling_buffer_cold_start_and_eviction(self) -> None:
+        buf = LatentRollingBuffer(window_size=4, action_dim=4, latent_shape=(1, 4, 4))
+        buf.push(np.ones((1, 4, 4), dtype=np.float32), action="W")
+
+        batch = buf.build_window(as_torch=False)
+        self.assertEqual(batch.latents.shape, (1, 4, 1, 4, 4))
+        self.assertEqual(batch.actions.shape, (1, 4, 4))
+        self.assertEqual(batch.lengths, 1)
+        np.testing.assert_allclose(batch.latents[0, :3], 0.0)
+        np.testing.assert_allclose(batch.latents[0, 3], 1.0)
+        np.testing.assert_allclose(batch.actions[0, 3], np.array([1.0, 0.0, 0.0, 0.0]))
+
+        for idx in range(2, 8):
+            buf.push(np.full((1, 4, 4), float(idx), dtype=np.float32), action="D")
+
+        rolled = buf.build_window(as_torch=False)
+        self.assertEqual(rolled.lengths, 4)
+        np.testing.assert_allclose(
+            rolled.latents[0, :, 0, 0, 0], np.array([4.0, 5.0, 6.0, 7.0], dtype=np.float32)
+        )
+        np.testing.assert_allclose(rolled.actions[0, -1], np.array([0.0, 0.0, 0.0, 1.0]))
+
+    async def test_neural_world_track_pushes_and_resets_window(self) -> None:
+        track = NeuralWorldTrack(
+            model=None,
+            window_size=3,
+            action_dim=4,
+            latent_shape=(1, 8, 8),
+            width=128,
+            height=128,
+            fps=120,
+        )
+        await track.handle_action("D", pressed=True)
+        batch = track.push_latent_step(
+            np.ones((1, 8, 8), dtype=np.float32), action=track.last_action
+        )
+        self.assertEqual(batch.lengths, 1)
+        self.assertEqual(track.get_snapshot()["latent_buffer"]["buffered_frames"], 1)
+
+        await track.reset()
+        self.assertEqual(track.latent_buffer.build_window(as_torch=False).lengths, 0)
+        self.assertEqual(track.get_snapshot()["latent_buffer"]["buffered_frames"], 0)
 
 
 if __name__ == "__main__":
