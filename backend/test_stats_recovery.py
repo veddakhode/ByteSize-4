@@ -242,3 +242,84 @@ def test_model_status_when_model_is_loaded(
 
     assert response.status_code == 200
     assert response.json() == expected_status
+    # --------------------------------------------------
+# Neural track fallback tests
+# --------------------------------------------------
+
+def test_missing_neural_track_uses_player_fallback(monkeypatch):
+    monkeypatch.setattr(
+        main_mod.video_track_module,
+        "NeuralWorldTrack",
+        None,
+        raising=False,
+    )
+
+    track = main_mod.create_world_track("neural")
+
+    assert isinstance(track, main_mod.PlayerWorldTrack)
+
+
+def test_neural_initialization_failure_uses_player_fallback(
+    monkeypatch,
+):
+    class FailingNeuralTrack:
+        def __init__(self):
+            raise RuntimeError("Model initialization failed")
+
+    monkeypatch.setattr(
+        main_mod.video_track_module,
+        "NeuralWorldTrack",
+        FailingNeuralTrack,
+        raising=False,
+    )
+
+    track = main_mod.create_world_track("neural")
+
+    assert isinstance(track, main_mod.PlayerWorldTrack)
+
+
+@pytest.mark.asyncio
+async def test_neural_inference_failure_uses_player_fallback(
+    monkeypatch,
+):
+    class FailingNeuralTrack:
+        def __init__(self):
+            self.stopped = False
+
+        async def recv(self):
+            raise RuntimeError("Neural inference failed")
+
+        def stop(self):
+            self.stopped = True
+
+    neural_track = FailingNeuralTrack()
+
+    monkeypatch.setattr(
+        main_mod.video_track_module,
+        "NeuralWorldTrack",
+        FailingNeuralTrack,
+        raising=False,
+    )
+
+    track = main_mod.create_world_track("neural")
+
+    # Replace the created neural track with our controlled failing track.
+    track._active_track = neural_track
+
+    frame = await track.recv()
+
+    assert frame is not None
+    assert track._fallback_used is True
+    assert isinstance(
+        track._active_track,
+        main_mod.PlayerWorldTrack,
+    )
+    assert neural_track.stopped is True
+
+    track.stop()
+
+
+def test_metadata_mode_uses_player_track():
+    track = main_mod.create_world_track("metadata")
+
+    assert isinstance(track, main_mod.PlayerWorldTrack)
