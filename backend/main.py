@@ -9,11 +9,16 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import (
+    RTCPeerConnection,
+    RTCSessionDescription,
+    VideoStreamTrack,
+)
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from backend import video_track as video_track_module
 from backend.peer_recovery import PeerRecovery
 from backend.video_track import PlayerWorldTrack
 
@@ -26,13 +31,25 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("worldforge.backend")
 
 pcs: set[RTCPeerConnection] = set()
-peer_tracks: dict[str, PlayerWorldTrack] = {}
+peer_tracks: dict[str, Any] = {}
 peer_by_pc: dict[RTCPeerConnection, str] = {}
 recoveries: dict[RTCPeerConnection, PeerRecovery] = {}
 peer_channels: dict[str, list[Any]] = {}
 
 peer_modes: dict[str, str] = {}
 VALID_MODES = {"neural", "metadata"}
+
+
+# --------------------------------------------------
+# Model status
+# --------------------------------------------------
+
+model_status: dict[str, Any] = {
+    "loaded": False,
+    "model_type": None,
+    "device": None,
+    "inference_steps": 0,
+}
 
 
 # --------------------------------------------------
@@ -43,6 +60,10 @@ DATACHANNEL_RATE_PER_SECOND = 60
 DATACHANNEL_BURST_LIMIT = 90
 DATACHANNEL_MAX_BUFFER_BYTES = 65536
 
+
+# --------------------------------------------------
+# Request model and logging
+# --------------------------------------------------
 
 class OfferPayload(BaseModel):
     sdp: str
@@ -64,6 +85,180 @@ def log_event(
     }
 
     logger.info(json.dumps(payload))
+
+
+# --------------------------------------------------
+# Neural track fallback
+# --------------------------------------------------
+
+class FallbackWorldTrack(VideoStreamTrack):
+    """Use a neural track and switch to PlayerWorldTrack on failure."""
+
+    def __init__(
+        self,
+        neural_track: Any,
+        peer_id: str | None = None,
+    ):
+        super().__init__()
+
+        self._active_track = neural_track
+        self._fallback_used = False
+        self._peer_id = peer_id
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward track attributes to the active track."""
+
+        active_track = self.__dict__.get("_active_track")
+
+        if active_track is not None:
+            return getattr(active_track, name)
+
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Forward existing track attributes to the active track."""
+
+        internal_names = {
+            "_active_track",
+            "_fallback_used",
+            "_peer_id",
+        }
+
+        if name in internal_names or "_active_track" not in self.__dict__:
+            object.__setattr__(self, name, value)
+            return
+
+        active_track = self.__dict__["_active_track"]
+
+        if hasattr(active_track, name):
+            setattr(active_track, name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    def _switch_to_player_track(self, error: Exception) -> None:
+        """Replace the failed neural track with the player track."""
+
+        failed_track = self._active_track
+
+        fallback_track = PlayerWorldTrack()
+
+        # Preserve useful player state when available.
+        for attribute in (
+            "x",
+            "y",
+            "last_action",
+            "last_action_ms",
+            "on_latency_measured",
+            "on_frame_metadata",
+        ):
+            if hasattr(failed_track, attribute):
+                try:
+                    setattr(
+                        fallback_track,
+                        attribute,
+                        getattr(failed_track, attribute),
+                    )
+                except Exception:
+                    pass
+
+        self._active_track = fallback_track
+        self._fallback_used = True
+
+        try:
+            failed_track.stop()
+        except Exception:
+            pass
+
+        log_event(
+            "neural_track_fallback",
+            self._peer_id,
+            error=str(error),
+            reason="frame_inference_failed",
+        )
+
+    async def recv(self):
+        """Receive a frame, falling back if neural inference fails."""
+
+        try:
+            return await self._active_track.recv()
+
+        except Exception as exc:
+            if self._fallback_used:
+                raise
+
+            self._switch_to_player_track(exc)
+
+            return await self._active_track.recv()
+
+    def stop(self) -> None:
+        """Stop the active track and wrapper."""
+
+        active_track = self.__dict__.get("_active_track")
+
+        if active_track is not None:
+            try:
+                active_track.stop()
+            except Exception:
+                pass
+
+        super().stop()
+
+
+def create_world_track(
+    mode: str,
+    peer_id: str | None = None,
+    **track_kwargs: Any,
+) -> Any:
+    """
+    Create a video track for the requested mode.
+
+    Neural mode uses NeuralWorldTrack when it is available.
+    Missing or failing neural implementations automatically
+    fall back to PlayerWorldTrack.
+    """
+
+    if mode not in VALID_MODES:
+        raise ValueError("Mode must be neural or metadata")
+
+    if mode == "metadata":
+        return PlayerWorldTrack()
+
+    neural_track_class = getattr(
+        video_track_module,
+        "NeuralWorldTrack",
+        None,
+    )
+
+    if neural_track_class is None:
+        log_event(
+            "neural_track_fallback",
+            peer_id,
+            reason="neural_track_not_available",
+        )
+        return PlayerWorldTrack()
+
+    try:
+        neural_track = neural_track_class(**track_kwargs)
+
+        log_event(
+            "neural_track_created",
+            peer_id,
+        )
+
+        return FallbackWorldTrack(
+            neural_track,
+            peer_id=peer_id,
+        )
+
+    except Exception as exc:
+        log_event(
+            "neural_track_fallback",
+            peer_id,
+            error=str(exc),
+            reason="neural_track_initialization_failed",
+        )
+
+        return PlayerWorldTrack()
 
 
 # --------------------------------------------------
@@ -502,6 +697,22 @@ async def health():
 
 
 # --------------------------------------------------
+# Model status endpoint
+# --------------------------------------------------
+
+@app.get("/model/status")
+async def get_model_status():
+    """Return current model loading and inference status."""
+
+    return {
+        "loaded": model_status["loaded"],
+        "model_type": model_status["model_type"],
+        "device": model_status["device"],
+        "inference_steps": model_status["inference_steps"],
+    }
+
+
+# --------------------------------------------------
 # Statistics endpoint
 # --------------------------------------------------
 
@@ -596,13 +807,11 @@ async def offer(
     """
     Create a WebRTC connection.
 
-    Neural mode:
-        Existing video streaming is maintained as a placeholder
-        for future DiT model integration.
+    Neural mode uses NeuralWorldTrack when available,
+    with automatic fallback to PlayerWorldTrack.
 
-    Metadata mode:
-        Existing video streaming continues and frame metadata
-        is additionally transmitted through the DataChannel.
+    Metadata mode uses PlayerWorldTrack and sends
+    frame metadata through the DataChannel.
     """
 
     if mode not in VALID_MODES:
@@ -625,174 +834,127 @@ async def offer(
         cleanup=cleanup_peer,
         grace_period=5.0,
     )
-
     recoveries[pc] = recovery
 
-    # --------------------------------------------------
-    # Video mode implementation
-    # --------------------------------------------------
-
-    if mode == "neural":
-        # Neural mode currently uses the existing video track.
-        # Future DiT inference can replace this implementation
-        # when the distilled model weights are available.
-        track = PlayerWorldTrack()
-
-    elif mode == "metadata":
-        # Metadata mode keeps normal video streaming active.
-        # Frame metadata is additionally sent through DataChannel.
-        track = PlayerWorldTrack()
-
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported video mode",
+    try:
+        # Create the requested video track.
+        track = create_world_track(
+            mode=mode,
+            peer_id=peer_id,
         )
 
-    # --------------------------------------------------
-    # Track callbacks
-    # --------------------------------------------------
-
-    def on_latency_measured(latency_ms: float) -> None:
-        log_event(
-            "action_to_frame_latency",
-            peer_id,
-            action_to_frame_ms=latency_ms,
-            action=track.last_action,
-            frame_count=track.frame_count,
-        )
-
-    track.on_latency_measured = on_latency_measured
-
-    def on_frame_metadata(metadata: dict[str, Any]) -> None:
-        send_frame_metadata(
-            peer_id,
-            metadata,
-        )
-
-    track.on_frame_metadata = on_frame_metadata
-
-    peer_tracks[peer_id] = track
-
-    log_event(
-        "peer_created",
-        peer_id,
-        active_peers=len(pcs),
-        mode=mode,
-    )
-
-    # --------------------------------------------------
-    # Connection state changes
-    # --------------------------------------------------
-
-    @pc.on("connectionstatechange")
-    async def on_connectionstatechange():
-
-        state = pc.connectionState
-        was_pending = recovery.pending
-
-        recovery.connection_changed(state)
-
-        log_event(
-            "connection_state",
-            peer_id,
-            state=state,
-        )
-
-        if state == "disconnected" and not was_pending:
-            log_event(
-                "peer_recovery_started",
+        # Register track callbacks.
+        track.on_latency_measured = (
+            lambda latency: log_event(
+                "action_to_frame_latency",
                 peer_id,
-                grace_period_seconds=5,
+                latency_ms=latency,
+            )
+        )
+
+        track.on_frame_metadata = (
+            lambda metadata: send_frame_metadata(
+                peer_id,
+                metadata,
+            )
+        )
+
+        peer_tracks[peer_id] = track
+
+        log_event(
+            "peer_track_created",
+            peer_id,
+            mode=mode,
+            track_type=type(track).__name__,
+        )
+
+        # Monitor connection state.
+        @pc.on("connectionstatechange")
+        async def on_connectionstatechange():
+            state = pc.connectionState
+            was_pending = recovery.pending
+
+            recovery.connection_changed(state)
+
+            log_event(
+                "peer_connection_state",
+                peer_id,
+                state=state,
             )
 
-        elif state == "connected" and was_pending:
-            log_event(
-                "peer_recovered",
+            if state == "disconnected" and not was_pending:
+                log_event(
+                    "peer_recovery_started",
+                    peer_id,
+                    grace_period_seconds=5,
+                )
+
+            elif state == "connected" and was_pending:
+                log_event(
+                    "peer_recovered",
+                    peer_id,
+                )
+
+        # Handle incoming DataChannels.
+        @pc.on("datachannel")
+        def on_datachannel(channel):
+            @channel.on("open")
+            def on_channel_open():
+                log_event(
+                    "datachannel_open",
+                    peer_id,
+                    label=channel.label,
+                )
+
+                send_datachannel_message(
+                    channel,
+                    json.dumps({
+                        "type": "mode_changed",
+                        "mode": peer_modes.get(peer_id, "neural"),
+                    }),
+                    peer_id,
+                )
+
+            @channel.on("close")
+            def on_channel_close():
+                log_event(
+                    "datachannel_closed",
+                    peer_id,
+                    label=channel.label,
+                    dropped=limiter.dropped,
+                )
+            peer_channels.setdefault(
                 peer_id,
-            )
+                [],
+            ).append(channel)
 
-    # --------------------------------------------------
-    # DataChannel events
-    # --------------------------------------------------
-
-    @pc.on("datachannel")
-    def on_datachannel(channel):
-
-        peer_channels.setdefault(
-            peer_id,
-            [],
-        ).append(channel)
-
-        rate_limiter = DataChannelRateLimiter()
-
-        log_event(
-            "datachannel_created",
-            peer_id,
-            label=channel.label,
-        )
-
-        @channel.on("open")
-        def on_channel_open():
+            limiter = DataChannelRateLimiter()
 
             log_event(
-                "datachannel_open",
+                "datachannel_created",
                 peer_id,
                 label=channel.label,
             )
 
-            send_datachannel_message(
-                channel,
-                json.dumps({
-                    "type": "mode_changed",
-                    "mode": peer_modes.get(peer_id, "neural"),
-                }),
-                peer_id,
-            )
-
-        @channel.on("close")
-        def on_channel_close():
-
-            log_event(
-                "datachannel_closed",
-                peer_id,
-                label=channel.label,
-                dropped=rate_limiter.dropped,
-            )
-
-        @channel.on("message")
-        def on_message(message):
-
-            if not rate_limiter.allow():
-
-                if (
-                    rate_limiter.dropped == 1
-                    or rate_limiter.dropped % 100 == 0
-                ):
+            @channel.on("message")
+            async def on_message(message):
+                if not limiter.allow():
                     log_event(
                         "datachannel_rate_limited",
                         peer_id,
                         label=channel.label,
-                        dropped=rate_limiter.dropped,
+                        dropped=limiter.dropped,
                     )
+                    return
 
-                return
-
-            asyncio.create_task(
-                handle_datachannel_message(
+                await handle_datachannel_message(
                     peer_id,
                     channel.label,
                     message,
                     channel,
                 )
-            )
 
-    # --------------------------------------------------
-    # Process WebRTC offer
-    # --------------------------------------------------
-
-    try:
-
+        # Process the remote WebRTC offer.
         await pc.setRemoteDescription(
             RTCSessionDescription(
                 sdp=payload.sdp,
@@ -800,16 +962,17 @@ async def offer(
             )
         )
 
+        # Add the video track.
         pc.addTrack(track)
 
+        # Generate and apply the answer.
         answer = await pc.createAnswer()
-
         await pc.setLocalDescription(answer)
 
         log_event(
-            "offer_answer_created",
+            "offer_processed",
             peer_id,
-            mode=peer_modes.get(peer_id, mode),
+            mode=mode,
         )
 
         return {
@@ -819,7 +982,7 @@ async def offer(
 
     except Exception as exc:
         log_event(
-            "offer_processing_error",
+            "offer_error",
             peer_id,
             error=str(exc),
         )
@@ -829,7 +992,10 @@ async def offer(
         await cleanup_peer(
             pc,
             peer_id=peer_id,
-            reason="offer_processing_error",
+            reason="offer_failed",
         )
 
-        raise
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to process WebRTC offer",
+        ) from exc
