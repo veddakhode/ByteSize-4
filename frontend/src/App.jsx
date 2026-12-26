@@ -33,6 +33,7 @@ export default function App() {
   const [captureCount, setCaptureCount] = useState(0);
   const [resetSignal, setResetSignal] = useState(0);
   const [showAudit, setShowAudit] = useState(true);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [viewMode, setViewMode] = useState("single");
   const [modelMode, setModelMode] = useState("dummy");
   const [resolution, setResolution] = useState("320x240");
@@ -119,6 +120,8 @@ export default function App() {
           } else if (event.code === "Space" && isConnected) {
             event.preventDefault();
             togglePause();
+          } else if (event.key === "?") {
+            setShowShortcuts((v) => !v);
           }
         }
         return;
@@ -346,6 +349,12 @@ export default function App() {
           </button>
           <button
             className="btn secondary"
+            onClick={() => setShowShortcuts((v) => !v)}
+          >
+            {showShortcuts ? "Hide Keys" : "Shortcuts"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => setShowAudit((v) => !v)}
           >
             {showAudit ? "Hide Audit" : "Show Audit"}
@@ -365,9 +374,33 @@ export default function App() {
         <span className="hint">
           {error
             ? error
-            : "Week 3 Day 17: Inference-step HUD badges & Space Pause/Resume"}
+            : "Week 3 Day 18: Toggleable keyboard shortcut overlay (?)"}
         </span>
       </footer>
+
+      {showShortcuts && (
+        <section className="audit-panel" aria-label="Keyboard Shortcuts">
+          <div className="audit-header">
+            <span className="audit-title">Keyboard Shortcuts</span>
+            <span className="audit-score">Press ? to toggle</span>
+          </div>
+          <ul className="audit-list">
+            {[
+              ["W / A / S / D", "Move player"],
+              ["Arrow Keys", "Move player (alt)"],
+              ["V", "Toggle Split View"],
+              ["R", "Reset World"],
+              ["C", "Capture Frame PNG"],
+              ["Space", "Pause / Resume"],
+            ].map(([keyLabel, desc]) => (
+              <li key={keyLabel} className="audit-item ok">
+                <span>{keyLabel}</span>
+                <span>{desc}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {showAudit && (() => {
         const checks = [
