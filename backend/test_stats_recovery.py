@@ -323,3 +323,101 @@ def test_metadata_mode_uses_player_track():
     track = main_mod.create_world_track("metadata")
 
     assert isinstance(track, main_mod.PlayerWorldTrack)
+    # --------------------------------------------------
+# Additional HTTP diagnostics and fallback tests
+# --------------------------------------------------
+
+@pytest.mark.parametrize(
+    "channel_state, expected_status",
+    [
+        ("connecting", "connecting"),
+        ("closing", "closing"),
+    ],
+)
+def test_stats_reports_datachannel_transition_states(
+    client,
+    channel_state,
+    expected_status,
+):
+    pc = MagicMock()
+    pc.connectionState = "connected"
+    pc.iceConnectionState = "completed"
+
+    channel = MagicMock()
+    channel.label = "control"
+    channel.readyState = channel_state
+
+    with (
+        patch.object(main_mod, "pcs", {pc}),
+        patch.object(main_mod, "peer_by_pc", {pc: "peer-transition"}),
+        patch.object(
+            main_mod,
+            "peer_channels",
+            {"peer-transition": [channel]},
+        ),
+        patch.object(main_mod, "peer_tracks", {}),
+    ):
+        response = client.get("/stats")
+
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["peers"][0]["datachannel_status"] == expected_status
+    assert data["open_datachannels"] == 0
+
+
+def test_stats_uses_defaults_when_peer_diagnostics_are_missing(client):
+    pc = MagicMock()
+    pc.connectionState = "disconnected"
+    pc.iceConnectionState = "disconnected"
+
+    with (
+        patch.object(main_mod, "pcs", {pc}),
+        patch.object(main_mod, "peer_by_pc", {}),
+        patch.object(main_mod, "peer_channels", {}),
+        patch.object(main_mod, "peer_tracks", {}),
+        patch.object(main_mod, "peer_modes", {}),
+    ):
+        response = client.get("/stats")
+
+    assert response.status_code == 200
+
+    peer = response.json()["peers"][0]
+
+    assert peer["peer_id"] == "unknown"
+    assert peer["datachannel_status"] == "not_created"
+    assert peer["mode"] == "neural"
+    assert peer["action_to_frame_ms"] is None
+
+
+def test_stats_reports_action_to_frame_latency(client):
+    pc = MagicMock()
+    pc.connectionState = "connected"
+    pc.iceConnectionState = "completed"
+
+    track = MagicMock()
+    track.action_to_frame_ms = 12.5
+
+    with (
+        patch.object(main_mod, "pcs", {pc}),
+        patch.object(main_mod, "peer_by_pc", {pc: "peer-latency"}),
+        patch.object(main_mod, "peer_channels", {}),
+        patch.object(
+            main_mod,
+            "peer_tracks",
+            {"peer-latency": track},
+        ),
+        patch.object(
+            main_mod,
+            "peer_modes",
+            {"peer-latency": "metadata"},
+        ),
+    ):
+        response = client.get("/stats")
+
+    assert response.status_code == 200
+
+    peer = response.json()["peers"][0]
+
+    assert peer["mode"] == "metadata"
+    assert peer["action_to_frame_ms"] == 12.5
