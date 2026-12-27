@@ -442,7 +442,11 @@ class NeuralWorldTrack(PlayerWorldTrack):
         )
         self._last_rgb24: np.ndarray | None = None
 
-    def _frame_to_rgb24(self, frame: VideoFrame, bgr_img: np.ndarray | None = None) -> np.ndarray:
+    def _frame_to_rgb24(
+        self,
+        frame: VideoFrame,
+        bgr_img: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Convert frame to RGB24 reusing BGR buffer when available."""
         if bgr_img is not None:
             rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
