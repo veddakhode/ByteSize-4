@@ -422,22 +422,72 @@ class NeuralWorldTrack(PlayerWorldTrack):
         )
         self._last_window_lengths = 0
         self.inference_ms: float = 0.0
+        self.resize_rgb_ms: float = 0.0
+
+        # Cached target dimensions and reusable buffers for 30 FPS smoothness.
+        self._target_h = latent_shape[-2] if len(latent_shape) >= 2 else 16
+        self._target_w = latent_shape[-1] if len(latent_shape) >= 1 else 16
+        self._resize_interp = (
+            cv2.INTER_NEAREST
+            if max(self._target_h, self._target_w) <= 32
+            else cv2.INTER_LINEAR
+        )
+        self._gray_resized_buf = np.empty(
+            (self._target_h, self._target_w),
+            dtype=np.uint8,
+        )
+        self._latent_buf = np.empty(
+            self.latent_buffer.latent_shape,
+            dtype=np.float32,
+        )
+        self._last_rgb24: np.ndarray | None = None
+
+    def _frame_to_rgb24(self, frame: VideoFrame, bgr_img: np.ndarray | None = None) -> np.ndarray:
+        """Convert frame to RGB24 reusing BGR buffer when available."""
+        if bgr_img is not None:
+            rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
+        else:
+            rgb = frame.to_ndarray(format="rgb24")
+        self._last_rgb24 = rgb
+        return rgb
 
     def _frame_to_latent(self, frame_bgr: np.ndarray) -> np.ndarray:
-        """Downsample BGR frame into a lightweight latent stub when no encoder is attached."""
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        target_h = (
-            self.latent_buffer.latent_shape[-2]
-            if len(self.latent_buffer.latent_shape) >= 2
-            else 16
+        """Downsample BGR frame into a lightweight latent stub with cached buffers."""
+        h, w = frame_bgr.shape[:2]
+        if h == self._target_h and w == self._target_w:
+            gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+            np.multiply(
+                gray,
+                1.0 / 255.0,
+                out=self._latent_buf.reshape(self._target_h, self._target_w),
+                casting="unsafe",
+            )
+            return self._latent_buf.copy()
+
+        # Fast-path downsample in BGR/gray without redundant float copies.
+        if h > self._target_h * 2 and w > self._target_w * 2:
+            # Two-stage downsample avoids heavy single-pass filtering on large frames.
+            mid_h = max(self._target_h, h // 2)
+            mid_w = max(self._target_w, w // 2)
+            frame_bgr = cv2.resize(
+                frame_bgr,
+                (mid_w, mid_h),
+                interpolation=cv2.INTER_NEAREST,
+            )
+
+        resized_bgr = cv2.resize(
+            frame_bgr,
+            (self._target_w, self._target_h),
+            interpolation=self._resize_interp,
         )
-        target_w = (
-            self.latent_buffer.latent_shape[-1]
-            if len(self.latent_buffer.latent_shape) >= 1
-            else 16
-        )
-        resized = cv2.resize(gray, (target_w, target_h), interpolation=cv2.INTER_AREA)
-        return resized.reshape(self.latent_buffer.latent_shape)
+        cv2.cvtColor(resized_bgr, cv2.COLOR_BGR2GRAY, dst=self._gray_resized_buf)
+        flat_out = self._latent_buf.reshape(-1)
+        flat_gray = self._gray_resized_buf.reshape(-1)
+        n = min(flat_out.size, flat_gray.size)
+        np.multiply(flat_gray[:n], 1.0 / 255.0, out=flat_out[:n], casting="unsafe")
+        if n < flat_out.size:
+            flat_out[n:] = 0.0
+        return self._latent_buf.copy()
 
     def push_latent_step(self, latent: Any, action: Any = None) -> RollingWindowBatch:
         """Push a latent/frame and action embedding, returning the padded past-N window."""
@@ -452,6 +502,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
         snap["latent_buffer"] = self.latent_buffer.snapshot()
         snap["last_window_lengths"] = self._last_window_lengths
         snap["inference_ms"] = self.inference_ms
+        snap["resize_rgb_ms"] = self.resize_rgb_ms
         return snap
 
     async def reset(self) -> tuple[int, int]:
@@ -459,13 +510,20 @@ class NeuralWorldTrack(PlayerWorldTrack):
         self.latent_buffer.reset()
         self._last_window_lengths = 0
         self.inference_ms = 0.0
+        self.resize_rgb_ms = 0.0
+        self._last_rgb24 = None
         return pos
 
     async def recv(self) -> VideoFrame:
         frame = await super().recv()
-        t0 = time.perf_counter()
+        t_prep = time.perf_counter()
         img = frame.to_ndarray(format="bgr24")
         latent = self._frame_to_latent(img)
+        if self.model is not None and getattr(self.model, "expects_rgb24", False):
+            self._frame_to_rgb24(frame, bgr_img=img)
+        self.resize_rgb_ms = round((time.perf_counter() - t_prep) * 1000.0, 3)
+
+        t0 = time.perf_counter()
         batch = self.push_latent_step(latent, action=self.last_action)
 
         if self.model is not None and callable(self.model):
