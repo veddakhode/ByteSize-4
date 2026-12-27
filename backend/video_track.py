@@ -421,6 +421,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
             device=device,
         )
         self._last_window_lengths = 0
+        self.inference_ms: float = 0.0
 
     def _frame_to_latent(self, frame_bgr: np.ndarray) -> np.ndarray:
         """Downsample BGR frame into a lightweight latent stub when no encoder is attached."""
@@ -450,17 +451,32 @@ class NeuralWorldTrack(PlayerWorldTrack):
         snap = super().get_snapshot()
         snap["latent_buffer"] = self.latent_buffer.snapshot()
         snap["last_window_lengths"] = self._last_window_lengths
+        snap["inference_ms"] = self.inference_ms
         return snap
 
     async def reset(self) -> tuple[int, int]:
         pos = await super().reset()
         self.latent_buffer.reset()
         self._last_window_lengths = 0
+        self.inference_ms = 0.0
         return pos
 
     async def recv(self) -> VideoFrame:
         frame = await super().recv()
+        t0 = time.perf_counter()
         img = frame.to_ndarray(format="bgr24")
         latent = self._frame_to_latent(img)
-        self.push_latent_step(latent, action=self.last_action)
+        batch = self.push_latent_step(latent, action=self.last_action)
+
+        if self.model is not None and callable(self.model):
+            try:
+                if torch is not None and isinstance(batch.latents, torch.Tensor):
+                    with torch.no_grad():
+                        self.model(batch.latents, batch.actions)
+                else:
+                    self.model(batch.latents, batch.actions)
+            except Exception:
+                pass
+
+        self.inference_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return frame
