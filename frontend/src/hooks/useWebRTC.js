@@ -25,6 +25,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
     openDatachannels: 0,
   });
   const [error, setError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
   const stopStream = useCallback(() => {
     if (rafRef.current) {
@@ -151,6 +152,10 @@ export function useWebRTC({ canvasRef, videoRef }) {
 
       pc.onconnectionstatechange = () => {
         setStatus(pc.connectionState);
+        if (pc.connectionState === "connected") {
+          setError("");
+          setRetryCount(0);
+        }
       };
 
       pc.oniceconnectionstatechange = () => {
@@ -215,6 +220,13 @@ export function useWebRTC({ canvasRef, videoRef }) {
     });
   }, []);
 
+  const clearError = useCallback(() => setError(""), []);
+
+  const retry = useCallback(() => {
+    setRetryCount((n) => n + 1);
+    return connect();
+  }, [connect]);
+
   return {
     status,
     iceState,
@@ -225,7 +237,10 @@ export function useWebRTC({ canvasRef, videoRef }) {
     backendOnline,
     backendStats,
     error,
+    retryCount,
     connect,
+    retry,
+    clearError,
     disconnect: stopStream,
     sendAction,
     sendPing,

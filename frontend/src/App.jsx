@@ -50,7 +50,10 @@ export default function App() {
     backendOnline,
     backendStats,
     error,
+    retryCount,
     connect,
+    retry,
+    clearError,
     disconnect,
     sendAction,
     sendPing,
@@ -228,6 +231,27 @@ export default function App() {
         </div>
       </header>
 
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>
+            {error}
+            {retryCount > 0 ? ` (Retry #${retryCount})` : ""}
+          </span>
+          <div className="btn-group">
+            <button type="button" className="btn retry-btn" onClick={retry}>
+              Retry Connection
+            </button>
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={clearError}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       <SplitViewport
         viewMode={viewMode}
         isConnected={isConnected}
@@ -373,8 +397,8 @@ export default function App() {
         </div>
         <span className="hint">
           {error
-            ? error
-            : "Week 3 Day 18: Toggleable keyboard shortcut overlay (?)"}
+            ? "Connection failed — use Retry Connection above"
+            : "Week 3 Day 19: Connection retry state & error banner polish"}
         </span>
       </footer>
 
