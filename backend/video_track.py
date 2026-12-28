@@ -400,7 +400,7 @@ class PlayerWorldTrack(WorldTrack):
 
 
 class NeuralWorldTrack(PlayerWorldTrack):
-    """Neural track with a bounded past-N latent + action embedding rolling window."""
+    """Neural track with optimized frame resizing, RGB24 conversion, and rolling window."""
 
     def __init__(
         self,
@@ -436,62 +436,92 @@ class NeuralWorldTrack(PlayerWorldTrack):
             (self._target_h, self._target_w),
             dtype=np.uint8,
         )
-        self._latent_buf = np.empty(
-            self.latent_buffer.latent_shape,
-            dtype=np.float32,
+        self._resized_bgr_buf = np.empty(
+            (self._target_h, self._target_w, 3),
+            dtype=np.uint8,
         )
+        self._mid_bgr_buf: np.ndarray | None = None
+        self._cached_src_shape: tuple[int, int] | None = None
+        self._use_two_stage = False
+
+        self._rgb24_buf: np.ndarray | None = None
         self._last_rgb24: np.ndarray | None = None
+
+        # Precompute lookup table for fast uint8 -> float32 normalization.
+        self._norm_lut = (np.arange(256, dtype=np.float32) * (1.0 / 255.0))
+
+    def _ensure_resize_plan(self, h: int, w: int) -> None:
+        if self._cached_src_shape == (h, w):
+            return
+        self._cached_src_shape = (h, w)
+        if h > self._target_h * 2 and w > self._target_w * 2:
+            mid_h = max(self._target_h, h // 2)
+            mid_w = max(self._target_w, w // 2)
+            self._use_two_stage = True
+            self._mid_bgr_buf = np.empty((mid_h, mid_w, 3), dtype=np.uint8)
+        else:
+            self._use_two_stage = False
+            self._mid_bgr_buf = None
 
     def _frame_to_rgb24(
         self,
         frame: VideoFrame,
         bgr_img: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Convert frame to RGB24 reusing BGR buffer when available."""
+        """Convert frame to RGB24 reusing a pre-allocated buffer when possible."""
         if bgr_img is not None:
-            rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
+            h, w = bgr_img.shape[:2]
+            if (
+                self._rgb24_buf is None
+                or self._rgb24_buf.shape != (h, w, 3)
+                or not self._rgb24_buf.flags["C_CONTIGUOUS"]
+            ):
+                self._rgb24_buf = np.empty((h, w, 3), dtype=np.uint8)
+            cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB, dst=self._rgb24_buf)
+            rgb = self._rgb24_buf
         else:
-            rgb = frame.to_ndarray(format="rgb24")
+            rgb = np.ascontiguousarray(frame.to_ndarray(format="rgb24"))
+            self._rgb24_buf = rgb
         self._last_rgb24 = rgb
         return rgb
 
     def _frame_to_latent(self, frame_bgr: np.ndarray) -> np.ndarray:
-        """Downsample BGR frame into a lightweight latent stub with cached buffers."""
+        """Downsample BGR frame into a lightweight latent array using cached buffers."""
         h, w = frame_bgr.shape[:2]
+        self._ensure_resize_plan(h, w)
+
         if h == self._target_h and w == self._target_w:
-            gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-            np.multiply(
-                gray,
-                1.0 / 255.0,
-                out=self._latent_buf.reshape(self._target_h, self._target_w),
-                casting="unsafe",
-            )
-            return self._latent_buf.copy()
+            cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY, dst=self._gray_resized_buf)
+        else:
+            src = frame_bgr
+            if self._use_two_stage and self._mid_bgr_buf is not None:
+                mid_h, mid_w = self._mid_bgr_buf.shape[:2]
+                cv2.resize(
+                    src,
+                    (mid_w, mid_h),
+                    dst=self._mid_bgr_buf,
+                    interpolation=cv2.INTER_NEAREST,
+                )
+                src = self._mid_bgr_buf
 
-        # Fast-path downsample in BGR/gray without redundant float copies.
-        if h > self._target_h * 2 and w > self._target_w * 2:
-            # Two-stage downsample avoids heavy single-pass filtering on large frames.
-            mid_h = max(self._target_h, h // 2)
-            mid_w = max(self._target_w, w // 2)
-            frame_bgr = cv2.resize(
-                frame_bgr,
-                (mid_w, mid_h),
-                interpolation=cv2.INTER_NEAREST,
+            cv2.resize(
+                src,
+                (self._target_w, self._target_h),
+                dst=self._resized_bgr_buf,
+                interpolation=self._resize_interp,
+            )
+            cv2.cvtColor(
+                self._resized_bgr_buf,
+                cv2.COLOR_BGR2GRAY,
+                dst=self._gray_resized_buf,
             )
 
-        resized_bgr = cv2.resize(
-            frame_bgr,
-            (self._target_w, self._target_h),
-            interpolation=self._resize_interp,
-        )
-        cv2.cvtColor(resized_bgr, cv2.COLOR_BGR2GRAY, dst=self._gray_resized_buf)
-        flat_out = self._latent_buf.reshape(-1)
+        latent = np.zeros(self.latent_buffer.latent_shape, dtype=np.float32)
+        flat_out = latent.reshape(-1)
         flat_gray = self._gray_resized_buf.reshape(-1)
         n = min(flat_out.size, flat_gray.size)
-        np.multiply(flat_gray[:n], 1.0 / 255.0, out=flat_out[:n], casting="unsafe")
-        if n < flat_out.size:
-            flat_out[n:] = 0.0
-        return self._latent_buf.copy()
+        flat_out[:n] = self._norm_lut[flat_gray[:n]]
+        return latent
 
     def push_latent_step(self, latent: Any, action: Any = None) -> RollingWindowBatch:
         """Push a latent/frame and action embedding, returning the padded past-N window."""
@@ -516,14 +546,22 @@ class NeuralWorldTrack(PlayerWorldTrack):
         self.inference_ms = 0.0
         self.resize_rgb_ms = 0.0
         self._last_rgb24 = None
+        self._cached_src_shape = None
+        self._mid_bgr_buf = None
         return pos
 
     async def recv(self) -> VideoFrame:
         frame = await super().recv()
+        needs_rgb24 = self.model is not None and getattr(
+            self.model,
+            "expects_rgb24",
+            False,
+        )
+
         t_prep = time.perf_counter()
         img = frame.to_ndarray(format="bgr24")
         latent = self._frame_to_latent(img)
-        if self.model is not None and getattr(self.model, "expects_rgb24", False):
+        if needs_rgb24:
             self._frame_to_rgb24(frame, bgr_img=img)
         self.resize_rgb_ms = round((time.perf_counter() - t_prep) * 1000.0, 3)
 
