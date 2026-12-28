@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -641,7 +642,19 @@ async def handle_datachannel_message(
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Clean up active peer connections during shutdown."""
+    """Display startup information and clean up on shutdown."""
+
+    logger.info(
+        "\n"
+        "============================================\n"
+        "          WORLDFORGE BACKEND\n"
+        "============================================\n"
+        "  Version : 0.1.0\n"
+        "  Service : WebRTC Signaling Server\n"
+        "  CORS    : %s\n"
+        "============================================",
+        ", ".join(ALLOWED_ORIGINS),
+    )
 
     yield
 
@@ -658,6 +671,46 @@ async def lifespan(_: FastAPI):
             reason="server_shutdown",
         )
 
+# --------------------------------------------------
+# CORS configuration
+# --------------------------------------------------
+
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def load_allowed_origins(env=None):
+    """Load allowed CORS origins from the environment."""
+
+    if env is None:
+        env = os.environ
+
+    configured_origins = env.get("WORLDFORGE_ORIGINS")
+
+    if not configured_origins:
+        return DEFAULT_ALLOWED_ORIGINS.copy()
+
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in configured_origins.split(",")
+        if origin.strip()
+    ]
+
+    if not origins:
+        return DEFAULT_ALLOWED_ORIGINS.copy()
+
+    if "*" in origins:
+        raise ValueError(
+            "WORLDFORGE_ORIGINS must not contain wildcard origins."
+        )
+
+    return origins
+
+
+ALLOWED_ORIGINS = load_allowed_origins()
+
 
 # --------------------------------------------------
 # FastAPI application
@@ -672,14 +725,12 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 
 # --------------------------------------------------
