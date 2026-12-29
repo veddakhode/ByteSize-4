@@ -204,7 +204,6 @@ class WorldTrack(VideoStreamTrack):
 
     async def reset(self) -> None:
         """Reset frame, position and latency state."""
-        self._pts = 0
         self.frame_count = 0
         self.x = 0
         self.y = 0
@@ -339,7 +338,6 @@ class PlayerWorldTrack(WorldTrack):
     async def reset(self) -> tuple[int, int]:
         """Reset the player square and clear latency state."""
         async with self._lock:
-            self._pts = 0
             self.frame_count = 0
             self.last_action = "RESET"
             self.last_action_ms = time.perf_counter() * 1000.0
