@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 export function SplitViewport({
   viewMode,
   isConnected,
+  paused,
   status,
   fps,
   latencyMs,
@@ -85,10 +86,10 @@ export function SplitViewport({
         />
         {isConnected ? (
           <div className="hud-overlay">
-            <span>{fps} FPS</span>
+            <span>{paused ? "PAUSED" : `${fps} FPS`}</span>
             <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
             <span>{resolution}</span>
-            <span>{modelMode === "dit" ? "DiT" : "Dummy"}</span>
+            <span>{modelMode === "dit" ? "DiT · 4 steps" : "Dummy · 0 steps"}</span>
           </div>
         ) : (
           <div className="canvas-placeholder">

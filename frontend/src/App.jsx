@@ -33,6 +33,7 @@ export default function App() {
   const [captureCount, setCaptureCount] = useState(0);
   const [resetSignal, setResetSignal] = useState(0);
   const [showAudit, setShowAudit] = useState(true);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [viewMode, setViewMode] = useState("single");
   const [modelMode, setModelMode] = useState("dummy");
   const [resolution, setResolution] = useState("320x240");
@@ -44,15 +45,21 @@ export default function App() {
     iceState,
     channelReady,
     fps,
+    paused,
     latencyMs,
     backendOnline,
     backendStats,
+    modelStatus,
     error,
+    retryCount,
     connect,
+    retry,
+    clearError,
     disconnect,
     sendAction,
     sendPing,
     resetWorld,
+    togglePause,
     checkBackendHealth,
     fetchBackendStats,
   } = useWebRTC({ canvasRef, videoRef });
@@ -114,6 +121,11 @@ export default function App() {
             setLastAction("RESET [0, 0]");
           } else if (upper === "C" && isConnected) {
             captureFrame();
+          } else if (event.code === "Space" && isConnected) {
+            event.preventDefault();
+            togglePause();
+          } else if (event.key === "?") {
+            setShowShortcuts((v) => !v);
           }
         }
         return;
@@ -220,9 +232,31 @@ export default function App() {
         </div>
       </header>
 
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>
+            {error}
+            {retryCount > 0 ? ` (Retry #${retryCount})` : ""}
+          </span>
+          <div className="btn-group">
+            <button type="button" className="btn retry-btn" onClick={retry}>
+              Retry Connection
+            </button>
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={clearError}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       <SplitViewport
         viewMode={viewMode}
         isConnected={isConnected}
+        paused={paused}
         status={status}
         fps={fps}
         latencyMs={latencyMs}
@@ -273,7 +307,7 @@ export default function App() {
                 : "IDLE [0, 0]"}
             </span>
             <span className="legend-text">
-              W/A/S/D or Arrows · V: Split · R: Reset · C: Capture
+              W/A/S/D or Arrows · V: Split · R: Reset · C: Capture · Space: Pause
             </span>
           </div>
         </div>
@@ -317,6 +351,13 @@ export default function App() {
           )}
           <button
             className="btn secondary"
+            onClick={togglePause}
+            disabled={!isConnected}
+          >
+            {paused ? "Resume" : "Pause"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={captureFrame}
             disabled={!isConnected}
             title="Download current canvas frame as PNG for Mid-Review audit"
@@ -330,6 +371,12 @@ export default function App() {
             }
           >
             {viewMode === "single" ? "Split View" : "Single View"}
+          </button>
+          <button
+            className="btn secondary"
+            onClick={() => setShowShortcuts((v) => !v)}
+          >
+            {showShortcuts ? "Hide Keys" : "Shortcuts"}
           </button>
           <button
             className="btn secondary"
@@ -351,10 +398,34 @@ export default function App() {
         </div>
         <span className="hint">
           {error
-            ? error
-            : "Week 3 Day 16: Per-pane HUD badges & R/C/V keyboard shortcuts"}
+            ? "Connection failed — use Retry Connection above"
+            : "Week 3 Day 21: Live /model/status diagnostics & Week 3 wrap-up"}
         </span>
       </footer>
+
+      {showShortcuts && (
+        <section className="audit-panel" aria-label="Keyboard Shortcuts">
+          <div className="audit-header">
+            <span className="audit-title">Keyboard Shortcuts</span>
+            <span className="audit-score">Press ? to toggle</span>
+          </div>
+          <ul className="audit-list">
+            {[
+              ["W / A / S / D", "Move player"],
+              ["Arrow Keys", "Move player (alt)"],
+              ["V", "Toggle Split View"],
+              ["R", "Reset World"],
+              ["C", "Capture Frame PNG"],
+              ["Space", "Pause / Resume"],
+            ].map(([keyLabel, desc]) => (
+              <li key={keyLabel} className="audit-item ok">
+                <span>{keyLabel}</span>
+                <span>{desc}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {showAudit && (() => {
         const checks = [
@@ -396,6 +467,10 @@ export default function App() {
               <span>Open DCs: {backendStats.openDatachannels}</span>
               <span>ICE: {iceState}</span>
               <span>Captures: {captureCount}</span>
+              <span>
+                Model: {modelStatus.loaded ? "loaded" : "fallback"} (
+                {modelStatus.device}, {modelStatus.steps} steps)
+              </span>
             </div>
           </section>
         );
