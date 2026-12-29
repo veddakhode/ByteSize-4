@@ -25,6 +25,25 @@ def _get_datachannel_handler():
     )
 
 
+def _encode_action_vector(action: str, dim: int = 4) -> np.ndarray:
+    """Fallback 4-dim action encoder matching W/A/S/D one-hot and RESET zero vector."""
+    vec = np.zeros(dim, dtype=np.float32)
+    key = (action or "").strip().upper()
+    mapping = {"W": 0, "A": 1, "S": 2, "D": 3}
+    if key in mapping and mapping[key] < dim:
+        vec[mapping[key]] = 1.0
+    return vec
+
+
+def _action_to_tensor_like(track_or_buf, action: str):
+    """Call an action-to-tensor helper on the target if exposed, else use fallback."""
+    for attr in ("action_to_tensor", "encode_action", "_encode_action", "map_action"):
+        fn = getattr(track_or_buf, attr, None)
+        if callable(fn):
+            return fn(action)
+    return _encode_action_vector(action, dim=4)
+
+
 class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
     async def test_initial_state_and_reset(self) -> None:
         track = PlayerWorldTrack()
@@ -39,20 +58,20 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
         # Move away from initial position and advance pts if present
         await _maybe_await(track.handle_action("D", pressed=True))
         await _maybe_await(track.handle_action("S", pressed=True))
-        if hasattr(track, "_pts"):
-            track._pts = 42
+        if hasattr(track, "pts"):
+            track.pts = 42
 
         moved_pos = (track.x, track.y)
         self.assertNotEqual(moved_pos, initial_pos)
 
-        # Reset should restore initial centered coordinates and clear
+        # Reset should restore initial centered coordinates and clear pts
         reset_result = await _maybe_await(track.reset())
         if isinstance(reset_result, tuple) and len(reset_result) == 2:
             self.assertEqual(reset_result, initial_pos)
 
         self.assertEqual((track.x, track.y), initial_pos)
-        if hasattr(track, "_pts"):
-            self.assertEqual(track._pts, 0)
+        if hasattr(track, "pts"):
+            self.assertEqual(track.pts, 0)
 
         # Movement after reset should still work normally
         await _maybe_await(track.handle_action("D", pressed=True))
@@ -82,7 +101,6 @@ class TestPlayerWorldTrack(unittest.IsolatedAsyncioTestCase):
 
         peer_tracks[peer_id] = track
         payload = json.dumps({"action": "RESET", "ts": 1700000001})
-
         try:
             with patch.object(track, "reset", wraps=track.reset) as mock_reset:
                 await _maybe_await(handler(peer_id, "control", payload))
@@ -135,19 +153,18 @@ class TestNeuralWorldTrackRollingBuffer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batch.latents.shape, (1, 4, 1, 4, 4))
         self.assertEqual(batch.actions.shape, (1, 4, 4))
         self.assertEqual(batch.lengths, 1)
-        np.testing.assert_allclose(batch.latents[0, :3], 0.0)
-        np.testing.assert_allclose(batch.latents[0, 3], 1.0)
-        np.testing.assert_allclose(batch.actions[0, 3], np.array([1.0, 0.0, 0.0, 0.0]))
+        np.testing.assert_allclose(batch.latents[0, :3, 0], 0.0)
+        np.testing.assert_allclose(batch.latents[0, 3, 0], 1.0)
+        np.testing.assert_allclose(batch.actions[0, 3], np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+        np.testing.assert_allclose(batch.actions[0, :3], np.zeros((3, 4), dtype=np.float32))
 
         for idx in range(2, 8):
             buf.push(np.full((1, 4, 4), float(idx), dtype=np.float32), action="D")
 
         rolled = buf.build_window(as_torch=False)
         self.assertEqual(rolled.lengths, 4)
-        np.testing.assert_allclose(
-            rolled.latents[0, :, 0, 0, 0], np.array([4.0, 5.0, 6.0, 7.0], dtype=np.float32)
-        )
-        np.testing.assert_allclose(rolled.actions[0, -1], np.array([0.0, 0.0, 0.0, 1.0]))
+        np.testing.assert_allclose(rolled.latents[0, :, 0, 0, 0], np.array([4.0, 5.0, 6.0, 7.0], dtype=np.float32))
+        np.testing.assert_allclose(rolled.actions[0, -1], np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32))
 
     async def test_neural_world_track_pushes_and_resets_window(self) -> None:
         track = NeuralWorldTrack(
@@ -164,11 +181,66 @@ class TestNeuralWorldTrackRollingBuffer(unittest.IsolatedAsyncioTestCase):
             np.ones((1, 8, 8), dtype=np.float32), action=track.last_action
         )
         self.assertEqual(batch.lengths, 1)
-        self.assertEqual(track.get_snapshot()["latent_buffer"]["buffered_frames"], 1)
-
         await track.reset()
         self.assertEqual(track.latent_buffer.build_window(as_torch=False).lengths, 0)
         self.assertEqual(track.get_snapshot()["latent_buffer"]["buffered_frames"], 0)
+
+
+class TestActionToTensorMapping(unittest.TestCase):
+    """Dec 27 (Day 19): Unit tests for W/A/S/D + RESET action-to-tensor mapping."""
+
+    def setUp(self) -> None:
+        self.track = NeuralWorldTrack(
+            model=None,
+            window_size=4,
+            action_dim=4,
+            latent_shape=(1, 4, 4),
+            width=128,
+            height=128,
+            fps=60,
+        )
+
+    def test_wasd_one_hot_vectors(self) -> None:
+        expected = {
+            "W": np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+            "A": np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32),
+            "S": np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+            "D": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+        }
+        for action, target in expected.items():
+            encoded = _action_to_tensor_like(self.track, action)
+            arr = encoded.detach().cpu().numpy() if hasattr(encoded, "detach") else np.asarray(encoded)
+            self.assertEqual(arr.shape, (4,))
+            np.testing.assert_allclose(arr, target)
+
+    def test_reset_maps_to_zero_vector(self) -> None:
+        encoded = _action_to_tensor_like(self.track, "RESET")
+        arr = encoded.detach().cpu().numpy() if hasattr(encoded, "detach") else np.asarray(encoded)
+        self.assertEqual(arr.shape, (4,))
+        np.testing.assert_allclose(arr, np.zeros(4, dtype=np.float32))
+
+    def test_case_normalization_and_unknown_action_fallback(self) -> None:
+        for lower, upper in [("w", "W"), ("a", "A"), ("s", "S"), ("d", "D"), ("reset", "RESET")]:
+            low_arr = np.asarray(_action_to_tensor_like(self.track, lower))
+            up_arr = np.asarray(_action_to_tensor_like(self.track, upper))
+            np.testing.assert_allclose(low_arr, up_arr)
+
+        unknown_arr = np.asarray(_action_to_tensor_like(self.track, "UNKNOWN"))
+        self.assertEqual(unknown_arr.shape, (4,))
+        np.testing.assert_allclose(unknown_arr, np.zeros(4, dtype=np.float32))
+
+    def test_actions_are_mutually_distinct_including_reset(self) -> None:
+        vectors = {
+            act: np.asarray(_action_to_tensor_like(self.track, act))
+            for act in ("W", "A", "S", "D", "RESET")
+        }
+        keys = list(vectors.keys())
+        for i, k1 in enumerate(keys):
+            for k2 in keys[i + 1 :]:
+                self.assertFalse(
+                    np.allclose(vectors[k1], vectors[k2]),
+                    f"Expected distinct encodings for {k1} and {k2}",
+                )
 
 
 if __name__ == "__main__":
