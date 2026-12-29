@@ -120,20 +120,38 @@ Use this file as your single source of truth from **Mid-Review through Final Rev
 
 ---
 
+### Dec 29 (Day 21 — End of Week 3 & Integration Check)
+- **Ved (`feat/frontend-ui`):** Wired live `GET /model/status` polling into `useWebRTC.js` + diagnostics bar (`PR #36`). Save **Week 3 Write-up** on Infotact.
+- **Simhadri (`feat/simhadri-backend`):** Run `git pull origin main`; add an integration check verifying `/model/status`, `/stats`, and `<15ms` DataChannel ping/pong RTT together, or start scaffolding `backend/env.py`.
+- **Indhu (`feature/backend`):** Run `git pull origin main`; finalize `NeuralWorldTrack` error-handling & RGB24 resizing checks in `backend/video_track.py`.
+- **Aswini (`feature/aswini`):** Run `git pull origin main`; finalize Week 3 distillation benchmark notes and save **Week 3 Write-up** on Infotact.
+
+---
+
 ### Week 4 — Split-View Polish, Gym API & Final Review (`Dec 30 – Jan 4`)
 
-#### Dec 30 – Dec 31 (Days 22–23)
-- **Ved (`feat/frontend-ui`):** Finalize `"Ground Truth vs. Imagined World"` comparison UI + live FPS/RTT/inference-ms HUD + dark-theme polish.
-- **Simhadri (`feat/simhadri-backend`) & Indhu (`feature/backend`):** Build the **headless Gym-compatible Python API** (`backend/env.py` with `WorldForgeEnv.reset()` and `WorldForgeEnv.step(action)` returning `(obs, reward, terminated, truncated, info)`).
-- **Aswini (`feature/aswini`):** Run final RL agent rollout script using `WorldForgeEnv` and save sample demo trajectories/metrics in `ml_pipeline/`.
+#### Dec 30 (Day 22 — Week 4 Kickoff)
+- **Ved (`feat/frontend-ui`):** Polish **"Ground Truth vs. Imagined World"** side-by-side Split View styling, alignment, and live FPS/RTT/steps HUD.
+- **Simhadri (`feat/simhadri-backend`):** Build `backend/env.py` with `WorldForgeEnv` (`reset()`, `step(action)` returning `(obs, reward, terminated, truncated, info)`).
+- **Indhu (`feature/backend`):** Connect `WorldForgeEnv` to `PlayerWorldTrack` / `NeuralWorldTrack` frame rendering so headless RL calls return RGB observations.
+- **Aswini (`feature/aswini`):** Write a lightweight RL rollout script in `ml_pipeline/` that drives `WorldForgeEnv` across `W/A/S/D` actions.
 
-#### Jan 1 – Jan 2 (Days 24–25)
-- **Backend:** Add unit tests for `WorldForgeEnv` (`reset()`, `step(action)` across `W/A/S/D`) and verify all backend tests pass.
-- **Frontend:** Run full production build (`npm run build`), verify all HUD metrics, capture demo screenshots.
-- **ML Pipeline:** Finalize evaluation tables & architecture diagram notes.
+#### Dec 31 (Day 23 — Gym API & HUD Completion)
+- **Ved (`feat/frontend-ui`):** Add a Final Review demo mode polish (clean idle state, responsive layout check, updated shortcut/controls legend).
+- **Simhadri (`feat/simhadri-backend`):** Add `pytest` unit tests in `backend/test_env.py` covering `reset()` and `step(action)` for all `W/A/S/D` + `RESET` actions.
+- **Indhu (`feature/backend`):** Validate `WorldForgeEnv` observation shapes, dtype (`uint8`), and deterministic resets across 30+ steps.
+- **Aswini (`feature/aswini`):** Save sample demo rollout metrics & plots from `WorldForgeEnv` in `ml_pipeline/WorldForge_ML_Pipeline_ipynb.ipynb`.
 
-#### Jan 3 – Jan 4 (Final Review & Wrap-Up)
+#### Jan 1 (Day 24 — Full System Verification)
+- **Ved (`feat/frontend-ui`):** Run `npm run build --prefix frontend`, test live Split View + `R`/`C`/`V`/`Space`, and capture Final Review demo screenshots.
+- **Simhadri & Indhu (`backend/`):** Run `pytest backend`, fix any edge-case warnings, and verify `/health`, `/stats`, `/model/status`, and `/offer`.
+- **Aswini (`feature/aswini`):** Add concise `ml_pipeline/README.md` summarizing dataset, 3D/2D VAE, DiT distillation, and Colab T4 run steps.
+
+#### Jan 2 (Day 25 — Documentation & Demo Rehearsal)
+- **All Members:** Run a full end-to-end demo rehearsal (`uvicorn backend.main:app --port 8000` + `npm run dev --prefix frontend`) and update root `README.md` with final architecture, setup commands, and results.
+
+#### Jan 3 – Jan 4 (Days 26–27 — Final Review & Wrap-Up)
 - **All Members:**
-  - Verify **20 consecutive green commit days** (Weeks 3–4) on Infotact.
+  - Verify **20 consecutive green commit days** (Weeks 3–4) on Infotact (UTC dates!).
   - Submit **Week 4 Write-up** + Final Review checklist.
-  - Update root `README.md` with final setup, architecture, and live demo instructions.
+  - Present the live browser-playable **WorldForge** neural world simulator demo.
