@@ -24,6 +24,11 @@ export function useWebRTC({ canvasRef, videoRef }) {
     activePeers: 0,
     openDatachannels: 0,
   });
+  const [modelStatus, setModelStatus] = useState({
+    loaded: false,
+    device: "cpu",
+    steps: 0,
+  });
   const [error, setError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
 
@@ -69,19 +74,37 @@ export function useWebRTC({ canvasRef, videoRef }) {
     }
   }, []);
 
+  const fetchModelStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/model/status`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const next = {
+        loaded: Boolean(data.loaded),
+        device: data.device || "cpu",
+        steps: data.steps ?? data.inference_steps ?? 0,
+      };
+      setModelStatus(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const checkBackendHealth = useCallback(async () => {
     try {
       const res = await fetch(`${BACKEND_URL}/health`);
       setBackendOnline(res.ok);
       if (res.ok) {
         fetchBackendStats();
+        fetchModelStatus();
       }
       return res.ok;
     } catch {
       setBackendOnline(false);
       return false;
     }
-  }, [fetchBackendStats]);
+  }, [fetchBackendStats, fetchModelStatus]);
 
   useEffect(() => {
     checkBackendHealth();
@@ -236,6 +259,7 @@ export function useWebRTC({ canvasRef, videoRef }) {
     latencyMs,
     backendOnline,
     backendStats,
+    modelStatus,
     error,
     retryCount,
     connect,
@@ -248,5 +272,6 @@ export function useWebRTC({ canvasRef, videoRef }) {
     togglePause,
     checkBackendHealth,
     fetchBackendStats,
+    fetchModelStatus,
   };
 }

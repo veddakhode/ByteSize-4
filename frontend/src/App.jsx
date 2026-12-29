@@ -49,6 +49,7 @@ export default function App() {
     latencyMs,
     backendOnline,
     backendStats,
+    modelStatus,
     error,
     retryCount,
     connect,
@@ -398,7 +399,7 @@ export default function App() {
         <span className="hint">
           {error
             ? "Connection failed — use Retry Connection above"
-            : "Week 3 Day 19: Connection retry state & error banner polish"}
+            : "Week 3 Day 21: Live /model/status diagnostics & Week 3 wrap-up"}
         </span>
       </footer>
 
@@ -466,6 +467,10 @@ export default function App() {
               <span>Open DCs: {backendStats.openDatachannels}</span>
               <span>ICE: {iceState}</span>
               <span>Captures: {captureCount}</span>
+              <span>
+                Model: {modelStatus.loaded ? "loaded" : "fallback"} (
+                {modelStatus.device}, {modelStatus.steps} steps)
+              </span>
             </div>
           </section>
         );
