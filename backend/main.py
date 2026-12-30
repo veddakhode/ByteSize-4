@@ -14,8 +14,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from backend.model_loader import load_distilled_world_model
 from backend.peer_recovery import PeerRecovery
-from backend.video_track import PlayerWorldTrack
+from backend.video_track import NeuralWorldTrack, PlayerWorldTrack
 
 
 # --------------------------------------------------
@@ -33,6 +34,8 @@ peer_channels: dict[str, list[Any]] = {}
 
 peer_modes: dict[str, str] = {}
 VALID_MODES = {"neural", "metadata"}
+
+world_model_bundle = load_distilled_world_model(device="cpu")
 
 
 # --------------------------------------------------
@@ -502,6 +505,43 @@ async def health():
 
 
 # --------------------------------------------------
+# Model status endpoint
+# --------------------------------------------------
+
+@app.get("/model/status")
+async def model_status():
+    """Report distilled model availability and active neural track errors."""
+
+    loaded = world_model_bundle is not None
+    track_errors = [
+        {
+            "peer_id": peer_id,
+            "last_model_error": getattr(track, "last_model_error", None),
+            "inference_ms": getattr(track, "inference_ms", None),
+            "resize_rgb_ms": getattr(track, "resize_rgb_ms", None),
+        }
+        for peer_id, track in peer_tracks.items()
+        if isinstance(track, NeuralWorldTrack)
+    ]
+
+    return {
+        "status": "loaded" if loaded else "fallback",
+        "model_loaded": loaded,
+        "path": (
+            str(getattr(world_model_bundle, "path", ""))
+            if loaded
+            else None
+        ),
+        "device": (
+            getattr(world_model_bundle, "device", "cpu")
+            if loaded
+            else None
+        ),
+        "neural_tracks": track_errors,
+    }
+
+
+# --------------------------------------------------
 # Statistics endpoint
 # --------------------------------------------------
 
@@ -569,10 +609,26 @@ async def stats():
                 if track is not None
                 else None
             ),
+            "inference_ms": (
+                getattr(track, "inference_ms", None)
+                if track is not None
+                else None
+            ),
+            "resize_rgb_ms": (
+                getattr(track, "resize_rgb_ms", None)
+                if track is not None
+                else None
+            ),
+            "last_model_error": (
+                getattr(track, "last_model_error", None)
+                if track is not None
+                else None
+            ),
         })
 
     return {
         "status": "ok",
+        "model_loaded": world_model_bundle is not None,
         "active_peers": len(pcs),
         "open_datachannels": sum(
             1
@@ -597,8 +653,8 @@ async def offer(
     Create a WebRTC connection.
 
     Neural mode:
-        Existing video streaming is maintained as a placeholder
-        for future DiT model integration.
+        Uses NeuralWorldTrack hooked to the distilled model bundle,
+        with safe fallback to frame streaming on model/resize errors.
 
     Metadata mode:
         Existing video streaming continues and frame metadata
@@ -633,14 +689,9 @@ async def offer(
     # --------------------------------------------------
 
     if mode == "neural":
-        # Neural mode currently uses the existing video track.
-        # Future DiT inference can replace this implementation
-        # when the distilled model weights are available.
-        track = PlayerWorldTrack()
+        track = NeuralWorldTrack(model=world_model_bundle)
 
     elif mode == "metadata":
-        # Metadata mode keeps normal video streaming active.
-        # Frame metadata is additionally sent through DataChannel.
         track = PlayerWorldTrack()
 
     else:
@@ -679,6 +730,7 @@ async def offer(
         peer_id,
         active_peers=len(pcs),
         mode=mode,
+        model_loaded=world_model_bundle is not None,
     )
 
     # --------------------------------------------------

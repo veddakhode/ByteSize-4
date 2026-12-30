@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
+import logging
 import time
 from typing import Any, Callable
 
@@ -18,6 +19,8 @@ try:
     import torch  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover
     torch = None
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -421,6 +424,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
         self._last_window_lengths = 0
         self.inference_ms: float = 0.0
         self.resize_rgb_ms: float = 0.0
+        self.last_model_error: str | None = None
 
         # Cached target dimensions and reusable buffers for 30 FPS smoothness.
         self._target_h = latent_shape[-2] if len(latent_shape) >= 2 else 16
@@ -446,7 +450,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
         self._last_rgb24: np.ndarray | None = None
 
         # Precompute lookup table for fast uint8 -> float32 normalization.
-        self._norm_lut = (np.arange(256, dtype=np.float32) * (1.0 / 255.0))
+        self._norm_lut = np.arange(256, dtype=np.float32) * (1.0 / 255.0)
 
     def _ensure_resize_plan(self, h: int, w: int) -> None:
         if self._cached_src_shape == (h, w):
@@ -460,6 +464,57 @@ class NeuralWorldTrack(PlayerWorldTrack):
         else:
             self._use_two_stage = False
             self._mid_bgr_buf = None
+
+    def _resize_to_rgb24(
+        self,
+        array: Any,
+        target_h: int,
+        target_w: int,
+    ) -> np.ndarray:
+        """Validate and resize an image/tensor output into (target_h, target_w, 3) uint8 RGB24."""
+        if target_h <= 0 or target_w <= 0:
+            raise ValueError(f"Invalid target RGB24 dimensions: {target_w}x{target_h}")
+
+        if torch is not None and isinstance(array, torch.Tensor):
+            arr = array.detach().cpu().numpy()
+        elif array is None:
+            raise ValueError("Cannot convert None to RGB24")
+        else:
+            arr = np.asarray(array)
+
+        if arr.ndim == 4 and arr.shape[0] == 1:
+            arr = arr[0]
+        if arr.ndim == 3 and arr.shape[0] in (1, 3, 4) and arr.shape[-1] not in (1, 3, 4):
+            arr = np.transpose(arr, (1, 2, 0))
+
+        if arr.ndim == 2:
+            rgb = cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB)
+        elif arr.ndim == 3 and arr.shape[2] == 1:
+            rgb = cv2.cvtColor(arr[:, :, 0], cv2.COLOR_GRAY2RGB)
+        elif arr.ndim == 3 and arr.shape[2] == 4:
+            rgb = cv2.cvtColor(arr, cv2.COLOR_RGBA2RGB)
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            rgb = arr
+        else:
+            raise ValueError(f"Unsupported RGB24 array shape: {arr.shape}")
+
+        if rgb.dtype != np.uint8:
+            if np.issubdtype(rgb.dtype, np.floating):
+                max_val = float(np.max(rgb)) if rgb.size else 0.0
+                scale = 255.0 if max_val <= 1.0 else 1.0
+                rgb = np.clip(rgb * scale, 0, 255).astype(np.uint8)
+            else:
+                rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+
+        if rgb.shape[0] != target_h or rgb.shape[1] != target_w:
+            interp = (
+                cv2.INTER_AREA
+                if (rgb.shape[0] > target_h or rgb.shape[1] > target_w)
+                else cv2.INTER_LINEAR
+            )
+            rgb = cv2.resize(rgb, (target_w, target_h), interpolation=interp)
+
+        return np.ascontiguousarray(rgb, dtype=np.uint8)
 
     def _frame_to_rgb24(
         self,
@@ -521,6 +576,35 @@ class NeuralWorldTrack(PlayerWorldTrack):
         flat_out[:n] = self._norm_lut[flat_gray[:n]]
         return latent
 
+    def _run_model_sync(self, latents: Any, actions: Any) -> Any:
+        """Invoke distilled model via predict() or __call__ safely."""
+        if self.model is None:
+            return None
+        predict_fn = getattr(self.model, "predict", None)
+        if torch is not None and isinstance(latents, torch.Tensor):
+            with torch.no_grad():
+                if callable(predict_fn):
+                    return predict_fn(latents, actions)
+                if callable(self.model):
+                    return self.model(latents, actions)
+        else:
+            if callable(predict_fn):
+                return predict_fn(latents, actions)
+            if callable(self.model):
+                return self.model(latents, actions)
+        return None
+
+    def _build_rgb24_frame(
+        self,
+        rgb: np.ndarray,
+        pts: int | None,
+        time_base: Fraction | None,
+    ) -> VideoFrame:
+        out_frame = VideoFrame.from_ndarray(rgb, format="rgb24")
+        out_frame.pts = pts
+        out_frame.time_base = time_base
+        return out_frame
+
     def push_latent_step(self, latent: Any, action: Any = None) -> RollingWindowBatch:
         """Push a latent/frame and action embedding, returning the padded past-N window."""
         self.latent_buffer.push(latent, action=action)
@@ -535,6 +619,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
         snap["last_window_lengths"] = self._last_window_lengths
         snap["inference_ms"] = self.inference_ms
         snap["resize_rgb_ms"] = self.resize_rgb_ms
+        snap["last_model_error"] = self.last_model_error
         return snap
 
     async def reset(self) -> tuple[int, int]:
@@ -543,6 +628,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
         self._last_window_lengths = 0
         self.inference_ms = 0.0
         self.resize_rgb_ms = 0.0
+        self.last_model_error = None
         self._last_rgb24 = None
         self._cached_src_shape = None
         self._mid_bgr_buf = None
@@ -550,31 +636,53 @@ class NeuralWorldTrack(PlayerWorldTrack):
 
     async def recv(self) -> VideoFrame:
         frame = await super().recv()
-        needs_rgb24 = self.model is not None and getattr(
-            self.model,
-            "expects_rgb24",
-            False,
-        )
+        target_h = max(1, int(self.height))
+        target_w = max(1, int(self.width))
 
         t_prep = time.perf_counter()
-        img = frame.to_ndarray(format="bgr24")
-        latent = self._frame_to_latent(img)
-        if needs_rgb24:
-            self._frame_to_rgb24(frame, bgr_img=img)
+        try:
+            img = frame.to_ndarray(format="bgr24")
+            latent = self._frame_to_latent(img)
+            base_rgb = self._frame_to_rgb24(frame, bgr_img=img)
+            if base_rgb.shape[:2] != (target_h, target_w):
+                base_rgb = self._resize_to_rgb24(base_rgb, target_h, target_w)
+        except Exception as exc:
+            logger.warning("Frame prep/RGB24 conversion failed: %s", exc)
+            base_rgb = (
+                self._last_rgb24
+                if self._last_rgb24 is not None and self._last_rgb24.shape == (target_h, target_w, 3)
+                else np.zeros((target_h, target_w, 3), dtype=np.uint8)
+            )
+            latent = np.zeros(self.latent_buffer.latent_shape, dtype=np.float32)
         self.resize_rgb_ms = round((time.perf_counter() - t_prep) * 1000.0, 3)
 
         t0 = time.perf_counter()
         batch = self.push_latent_step(latent, action=self.last_action)
+        out_rgb = base_rgb
 
-        if self.model is not None and callable(self.model):
+        if self.model is not None and (
+            callable(self.model) or callable(getattr(self.model, "predict", None))
+        ):
             try:
-                if torch is not None and isinstance(batch.latents, torch.Tensor):
-                    with torch.no_grad():
-                        self.model(batch.latents, batch.actions)
-                else:
-                    self.model(batch.latents, batch.actions)
-            except Exception:
-                pass
+                model_out = await asyncio.to_thread(
+                    self._run_model_sync,
+                    batch.latents,
+                    batch.actions,
+                )
+                self.last_model_error = None
+                if isinstance(model_out, dict):
+                    model_out = model_out.get("frame", model_out.get("rgb"))
+                if model_out is not None:
+                    out_rgb = self._resize_to_rgb24(model_out, target_h, target_w)
+                    self._last_rgb24 = out_rgb
+            except Exception as exc:
+                self.last_model_error = str(exc)
+                logger.warning("Distilled model inference failed; using fallback RGB24: %s", exc)
+                out_rgb = (
+                    self._last_rgb24
+                    if self._last_rgb24 is not None and self._last_rgb24.shape == (target_h, target_w, 3)
+                    else base_rgb
+                )
 
         self.inference_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return frame
+        return self._build_rgb24_frame(out_rgb, frame.pts, frame.time_base)

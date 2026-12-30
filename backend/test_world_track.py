@@ -155,7 +155,9 @@ class TestNeuralWorldTrackRollingBuffer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batch.lengths, 1)
         np.testing.assert_allclose(batch.latents[0, :3, 0], 0.0)
         np.testing.assert_allclose(batch.latents[0, 3, 0], 1.0)
-        np.testing.assert_allclose(batch.actions[0, 3], np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+        np.testing.assert_allclose(
+            batch.actions[0, 3], np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        )
         np.testing.assert_allclose(batch.actions[0, :3], np.zeros((3, 4), dtype=np.float32))
 
         for idx in range(2, 8):
@@ -163,8 +165,12 @@ class TestNeuralWorldTrackRollingBuffer(unittest.IsolatedAsyncioTestCase):
 
         rolled = buf.build_window(as_torch=False)
         self.assertEqual(rolled.lengths, 4)
-        np.testing.assert_allclose(rolled.latents[0, :, 0, 0, 0], np.array([4.0, 5.0, 6.0, 7.0], dtype=np.float32))
-        np.testing.assert_allclose(rolled.actions[0, -1], np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32))
+        np.testing.assert_allclose(
+            rolled.latents[0, :, 0, 0, 0], np.array([4.0, 5.0, 6.0, 7.0], dtype=np.float32)
+        )
+        np.testing.assert_allclose(
+            rolled.actions[0, -1], np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+        )
 
     async def test_neural_world_track_pushes_and_resets_window(self) -> None:
         track = NeuralWorldTrack(
@@ -209,13 +215,21 @@ class TestActionToTensorMapping(unittest.TestCase):
         }
         for action, target in expected.items():
             encoded = _action_to_tensor_like(self.track, action)
-            arr = encoded.detach().cpu().numpy() if hasattr(encoded, "detach") else np.asarray(encoded)
+            arr = (
+                encoded.detach().cpu().numpy()
+                if hasattr(encoded, "detach")
+                else np.asarray(encoded)
+            )
             self.assertEqual(arr.shape, (4,))
             np.testing.assert_allclose(arr, target)
 
     def test_reset_maps_to_zero_vector(self) -> None:
         encoded = _action_to_tensor_like(self.track, "RESET")
-        arr = encoded.detach().cpu().numpy() if hasattr(encoded, "detach") else np.asarray(encoded)
+        arr = (
+            encoded.detach().cpu().numpy()
+            if hasattr(encoded, "detach")
+            else np.asarray(encoded)
+        )
         self.assertEqual(arr.shape, (4,))
         np.testing.assert_allclose(arr, np.zeros(4, dtype=np.float32))
 
@@ -241,6 +255,92 @@ class TestActionToTensorMapping(unittest.TestCase):
                     np.allclose(vectors[k1], vectors[k2]),
                     f"Expected distinct encodings for {k1} and {k2}",
                 )
+
+
+class TestNeuralWorldTrackErrorHandlingAndRGB24(unittest.IsolatedAsyncioTestCase):
+    """Dec 28-29 (Days 20-21): NeuralWorldTrack error-handling & RGB24 resizing checks."""
+
+    def setUp(self) -> None:
+        self.width = 128
+        self.height = 96
+
+    async def test_recv_without_model_returns_valid_rgb24_frame(self) -> None:
+        track = NeuralWorldTrack(
+            model=None,
+            window_size=4,
+            action_dim=4,
+            latent_shape=(1, 4, 4),
+            width=self.width,
+            height=self.height,
+            fps=60,
+        )
+        frame = await track.recv()
+        arr = frame.to_ndarray(format="rgb24")
+        self.assertEqual(frame.format.name, "rgb24")
+        self.assertEqual(arr.shape, (self.height, self.width, 3))
+        self.assertEqual(arr.dtype, np.uint8)
+
+    async def test_recv_handles_failing_model_gracefully(self) -> None:
+        class BrokenModel:
+            def __call__(self, *args, **kwargs):
+                raise RuntimeError("Simulated inference crash")
+
+            def predict(self, *args, **kwargs):
+                raise RuntimeError("Simulated inference crash")
+
+        track = NeuralWorldTrack(
+            model=BrokenModel(),
+            window_size=4,
+            action_dim=4,
+            latent_shape=(1, 4, 4),
+            width=self.width,
+            height=self.height,
+            fps=60,
+        )
+        # Should fall back safely instead of dropping the WebRTC track
+        frame = await track.recv()
+        arr = frame.to_ndarray(format="rgb24")
+        self.assertEqual(frame.format.name, "rgb24")
+        self.assertEqual(arr.shape, (self.height, self.width, 3))
+        self.assertEqual(arr.dtype, np.uint8)
+
+    async def test_recv_resizes_mismatched_model_output_to_rgb24(self) -> None:
+        class ResizedOutputModel:
+            def __call__(self, *args, **kwargs):
+                # Intentionally return wrong HxW (64x64) uint8 RGB frame
+                return np.full((64, 64, 3), 127, dtype=np.uint8)
+
+            def predict(self, *args, **kwargs):
+                return self.__call__(*args, **kwargs)
+
+        track = NeuralWorldTrack(
+            model=ResizedOutputModel(),
+            window_size=4,
+            action_dim=4,
+            latent_shape=(1, 4, 4),
+            width=self.width,
+            height=self.height,
+            fps=60,
+        )
+        frame = await track.recv()
+        arr = frame.to_ndarray(format="rgb24")
+        self.assertEqual(frame.format.name, "rgb24")
+        self.assertEqual(arr.shape, (self.height, self.width, 3))
+        self.assertEqual(arr.dtype, np.uint8)
+
+    async def test_recv_increments_pts_monotonically_across_frames(self) -> None:
+        track = NeuralWorldTrack(
+            model=None,
+            window_size=4,
+            action_dim=4,
+            latent_shape=(1, 4, 4),
+            width=self.width,
+            height=self.height,
+            fps=60,
+        )
+        f1 = await track.recv()
+        f2 = await track.recv()
+        self.assertGreater(f2.pts, f1.pts)
 
 
 if __name__ == "__main__":
