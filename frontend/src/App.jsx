@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SplitViewport } from "./components/SplitViewport";
 import { useWebRTC } from "./hooks/useWebRTC";
 import "./App.css";
 
@@ -24,26 +25,41 @@ function computeActionVector(keys) {
 
 export default function App() {
   const canvasRef = useRef(null);
+  const groundTruthRef = useRef(null);
   const videoRef = useRef(null);
   const [activeKeys, setActiveKeys] = useState(() => new Set());
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
   const [captureCount, setCaptureCount] = useState(0);
+  const [resetSignal, setResetSignal] = useState(0);
+  const [showAudit, setShowAudit] = useState(true);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [viewMode, setViewMode] = useState("single");
+  const [modelMode, setModelMode] = useState("dummy");
+  const [resolution, setResolution] = useState("320x240");
+
+  const [resW, resH] = resolution.split("x").map(Number);
 
   const {
     status,
     iceState,
     channelReady,
     fps,
+    paused,
     latencyMs,
     backendOnline,
     backendStats,
+    modelStatus,
     error,
+    retryCount,
     connect,
+    retry,
+    clearError,
     disconnect,
     sendAction,
     sendPing,
     resetWorld,
+    togglePause,
     checkBackendHealth,
     fetchBackendStats,
   } = useWebRTC({ canvasRef, videoRef });
@@ -94,7 +110,26 @@ export default function App() {
       if (tag === "INPUT" || tag === "TEXTAREA") return;
 
       const key = normalizeActionKey(event.key);
-      if (!key) return;
+      if (!key) {
+        if (pressed) {
+          const upper = event.key.toUpperCase();
+          if (upper === "V") {
+            setViewMode((m) => (m === "single" ? "split" : "single"));
+          } else if (upper === "R" && channelReady) {
+            resetWorld();
+            setResetSignal((n) => n + 1);
+            setLastAction("RESET [0, 0]");
+          } else if (upper === "C" && isConnected) {
+            captureFrame();
+          } else if (event.code === "Space" && isConnected) {
+            event.preventDefault();
+            togglePause();
+          } else if (event.key === "?") {
+            setShowShortcuts((v) => !v);
+          }
+        }
+        return;
+      }
       if (event.key.startsWith("Arrow")) {
         event.preventDefault();
       }
@@ -120,8 +155,18 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const link = document.createElement("a");
-    link.download = `worldforge-frame-${Date.now()}.png`;
-    link.href = canvas.toDataURL("image/png");
+    link.download = `worldforge-${viewMode}-${Date.now()}.png`;
+    if (viewMode === "split" && groundTruthRef.current) {
+      const merged = document.createElement("canvas");
+      merged.width = canvas.width * 2;
+      merged.height = canvas.height;
+      const ctx = merged.getContext("2d");
+      ctx.drawImage(canvas, 0, 0);
+      ctx.drawImage(groundTruthRef.current, canvas.width, 0);
+      link.href = merged.toDataURL("image/png");
+    } else {
+      link.href = canvas.toDataURL("image/png");
+    }
     link.click();
     setCaptureCount((count) => count + 1);
   };
@@ -146,6 +191,26 @@ export default function App() {
               ? "online"
               : "offline"}
           </span>
+          <select
+            className="metric-select"
+            aria-label="Model mode"
+            value={modelMode}
+            onChange={(e) => setModelMode(e.target.value)}
+            disabled={isConnected}
+          >
+            <option value="dummy">Mode: Dummy Track</option>
+            <option value="dit">Mode: Neural DiT</option>
+          </select>
+          <select
+            className="metric-select"
+            aria-label="Stream resolution"
+            value={resolution}
+            onChange={(e) => setResolution(e.target.value)}
+            disabled={isConnected}
+          >
+            <option value="320x240">320×240</option>
+            <option value="640x480">640×480</option>
+          </select>
           <span className="metric-pill">
             Peers: {backendStats.activePeers}
           </span>
@@ -167,30 +232,44 @@ export default function App() {
         </div>
       </header>
 
-      <section className="viewport">
-        <video ref={videoRef} muted playsInline hidden />
-        <canvas
-          ref={canvasRef}
-          width={320}
-          height={240}
-          className="world-canvas"
-        />
-        {isConnected ? (
-          <div className="hud-overlay">
-            <span>{fps} FPS</span>
-            <span>{latencyMs !== null ? `${latencyMs}ms` : "-- ms"}</span>
-            <span>320×240</span>
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>
+            {error}
+            {retryCount > 0 ? ` (Retry #${retryCount})` : ""}
+          </span>
+          <div className="btn-group">
+            <button type="button" className="btn retry-btn" onClick={retry}>
+              Retry Connection
+            </button>
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={clearError}
+            >
+              Dismiss
+            </button>
           </div>
-        ) : (
-          <div className="canvas-placeholder">
-            <p>
-              {status === "connecting"
-                ? "Negotiating WebRTC session..."
-                : "Click Connect Stream to launch WorldForge"}
-            </p>
-          </div>
-        )}
-      </section>
+        </div>
+      )}
+
+      <SplitViewport
+        viewMode={viewMode}
+        isConnected={isConnected}
+        paused={paused}
+        status={status}
+        fps={fps}
+        latencyMs={latencyMs}
+        resolution={resolution}
+        modelMode={modelMode}
+        resW={resW}
+        resH={resH}
+        activeVector={activeVector}
+        resetSignal={resetSignal}
+        videoRef={videoRef}
+        canvasRef={canvasRef}
+        groundTruthRef={groundTruthRef}
+      />
 
       <section className="keypad-bar">
         <div className="keypad-left">
@@ -227,7 +306,9 @@ export default function App() {
                 ? `HOLDING [${activeVector[0]}, ${activeVector[1]}]`
                 : "IDLE [0, 0]"}
             </span>
-            <span className="legend-text">W/A/S/D or Arrow keys</span>
+            <span className="legend-text">
+              W/A/S/D or Arrows · V: Split · R: Reset · C: Capture · Space: Pause
+            </span>
           </div>
         </div>
         <div className="action-readout">
@@ -270,6 +351,13 @@ export default function App() {
           )}
           <button
             className="btn secondary"
+            onClick={togglePause}
+            disabled={!isConnected}
+          >
+            {paused ? "Resume" : "Pause"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={captureFrame}
             disabled={!isConnected}
             title="Download current canvas frame as PNG for Mid-Review audit"
@@ -278,8 +366,29 @@ export default function App() {
           </button>
           <button
             className="btn secondary"
+            onClick={() =>
+              setViewMode((m) => (m === "single" ? "split" : "single"))
+            }
+          >
+            {viewMode === "single" ? "Split View" : "Single View"}
+          </button>
+          <button
+            className="btn secondary"
+            onClick={() => setShowShortcuts((v) => !v)}
+          >
+            {showShortcuts ? "Hide Keys" : "Shortcuts"}
+          </button>
+          <button
+            className="btn secondary"
+            onClick={() => setShowAudit((v) => !v)}
+          >
+            {showAudit ? "Hide Audit" : "Show Audit"}
+          </button>
+          <button
+            className="btn secondary"
             onClick={() => {
               resetWorld();
+              setResetSignal((n) => n + 1);
               setLastAction("RESET [0, 0]");
             }}
             disabled={!channelReady}
@@ -289,10 +398,83 @@ export default function App() {
         </div>
         <span className="hint">
           {error
-            ? error
-            : "Week 2 Day 10: Live /stats peer telemetry & Mid-Review frame capture"}
+            ? "Connection failed — use Retry Connection above"
+            : "Week 3 Day 21: Live /model/status diagnostics & Week 3 wrap-up"}
         </span>
       </footer>
+
+      {showShortcuts && (
+        <section className="audit-panel" aria-label="Keyboard Shortcuts">
+          <div className="audit-header">
+            <span className="audit-title">Keyboard Shortcuts</span>
+            <span className="audit-score">Press ? to toggle</span>
+          </div>
+          <ul className="audit-list">
+            {[
+              ["W / A / S / D", "Move player"],
+              ["Arrow Keys", "Move player (alt)"],
+              ["V", "Toggle Split View"],
+              ["R", "Reset World"],
+              ["C", "Capture Frame PNG"],
+              ["Space", "Pause / Resume"],
+            ].map(([keyLabel, desc]) => (
+              <li key={keyLabel} className="audit-item ok">
+                <span>{keyLabel}</span>
+                <span>{desc}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {showAudit && (() => {
+        const checks = [
+          { label: "Backend API (/health)", ok: backendOnline === true },
+          { label: "WebRTC Stream", ok: isConnected },
+          { label: "DataChannel Open", ok: channelReady },
+          {
+            label: "RTT <15ms Target",
+            ok: latencyMs !== null && latencyMs <= 15,
+          },
+          { label: "Frame Captured (PNG)", ok: captureCount > 0 },
+        ];
+        const passed = checks.filter((c) => c.ok).length;
+        return (
+          <section className="audit-panel" aria-label="Mid-Review Quick Audit">
+            <div className="audit-header">
+              <span className="audit-title">Mid-Review Quick Audit</span>
+              <span
+                className={`audit-score ${
+                  passed === checks.length ? "ready" : ""
+                }`}
+              >
+                {passed}/{checks.length} ready
+              </span>
+            </div>
+            <ul className="audit-list">
+              {checks.map((item) => (
+                <li
+                  key={item.label}
+                  className={`audit-item ${item.ok ? "ok" : "pending"}`}
+                >
+                  <span>{item.ok ? "PASS" : "WAIT"}</span>
+                  <span>{item.label}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="audit-diag">
+              <span>Peers: {backendStats.activePeers}</span>
+              <span>Open DCs: {backendStats.openDatachannels}</span>
+              <span>ICE: {iceState}</span>
+              <span>Captures: {captureCount}</span>
+              <span>
+                Model: {modelStatus.loaded ? "loaded" : "fallback"} (
+                {modelStatus.device}, {modelStatus.steps} steps)
+              </span>
+            </div>
+          </section>
+        );
+      })()}
     </main>
   );
 }
