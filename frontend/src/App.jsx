@@ -27,6 +27,7 @@ export default function App() {
   const canvasRef = useRef(null);
   const groundTruthRef = useRef(null);
   const videoRef = useRef(null);
+  const activeKeysRef = useRef(new Set());
   const [activeKeys, setActiveKeys] = useState(() => new Set());
   const [lastAction, setLastAction] = useState("idle");
   const [actionLog, setActionLog] = useState([]);
@@ -80,27 +81,26 @@ export default function App() {
   }, [channelReady, fetchBackendStats, sendPing]);
 
   const triggerKey = (key, pressed) => {
-    setActiveKeys((prev) => {
-      if (pressed && prev.has(key)) return prev;
-      if (!pressed && !prev.has(key)) return prev;
+    const prev = activeKeysRef.current;
+    if (pressed === prev.has(key)) return;
 
-      const next = new Set(prev);
-      if (pressed) {
-        next.add(key);
-      } else {
-        next.delete(key);
-      }
+    const next = new Set(prev);
+    if (pressed) {
+      next.add(key);
+    } else {
+      next.delete(key);
+    }
+    activeKeysRef.current = next;
+    setActiveKeys(next);
 
-      const vector = computeActionVector(next);
-      const sent = sendAction({ key, pressed, vector });
-      const summary = `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`;
-      setLastAction(summary);
-      setActionLog((logs) => [
-        { id: `${Date.now()}-${Math.random()}`, text: summary },
-        ...logs.slice(0, 4),
-      ]);
-      return next;
-    });
+    const vector = computeActionVector(next);
+    const sent = sendAction({ key, pressed, vector });
+    const summary = `${key} ${pressed ? "down" : "up"} [${vector[0]}, ${vector[1]}]${sent ? "" : " (local)"}`;
+    setLastAction(summary);
+    setActionLog((logs) => [
+      { id: `${Date.now()}-${Math.random()}`, text: summary },
+      ...logs.slice(0, 4),
+    ]);
   };
 
   useEffect(() => {
@@ -138,7 +138,10 @@ export default function App() {
 
     const onKeyDown = handleKeyChange(true);
     const onKeyUp = handleKeyChange(false);
-    const onBlur = () => setActiveKeys(new Set());
+    const onBlur = () => {
+      activeKeysRef.current = new Set();
+      setActiveKeys(activeKeysRef.current);
+    };
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -149,7 +152,7 @@ export default function App() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [sendAction]);
+  }, [sendAction, channelReady, isConnected, viewMode]);
 
   const captureFrame = () => {
     const canvas = canvasRef.current;
