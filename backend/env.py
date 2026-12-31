@@ -6,7 +6,7 @@ from backend.config import load_video_settings
 class WorldForgeEnv:
     """Simple 2D environment for WorldForge player movement."""
 
-    ACTIONS = {"W", "A", "S", "D"}
+    ACTIONS = {"W", "A", "S", "D", "RESET"}
 
     def __init__(
         self,
@@ -77,23 +77,30 @@ class WorldForgeEnv:
 
         if key not in self.ACTIONS:
             raise ValueError(
-                "Invalid action. Use W, A, S or D."
+                "Invalid action. Use W, A, S, D or RESET."
             )
 
         old_x = self.x
         old_y = self.y
 
-        if key == "W":
-            self.y -= self.step_size
-        elif key == "S":
-            self.y += self.step_size
-        elif key == "A":
-            self.x -= self.step_size
-        elif key == "D":
-            self.x += self.step_size
+        if key == "RESET":
+            self.reset()
 
-        self.x = min(max(0, self.x), self.max_x)
-        self.y = min(max(0, self.y), self.max_y)
+        else:
+            if key == "W":
+                self.y -= self.step_size
+
+            elif key == "S":
+                self.y += self.step_size
+
+            elif key == "A":
+                self.x -= self.step_size
+
+            elif key == "D":
+                self.x += self.step_size
+
+            self.x = min(max(0, self.x), self.max_x)
+            self.y = min(max(0, self.y), self.max_y)
 
         self.step_count += 1
 

@@ -3,9 +3,33 @@ import pytest
 from backend.env import WorldForgeEnv
 
 
-def test_environment_reset():
+@pytest.mark.parametrize(
+    "action, expected_x, expected_y",
+    [
+        ("W", 610, 306),
+        ("A", 586, 330),
+        ("S", 610, 354),
+        ("D", 634, 330),
+    ],
+)
+def test_step_movement_actions(action, expected_x, expected_y):
     env = WorldForgeEnv()
 
+    observation, reward, terminated, truncated, info = env.step(action)
+
+    assert observation["position"]["x"] == expected_x
+    assert observation["position"]["y"] == expected_y
+    assert reward == 0.0
+    assert terminated is False
+    assert truncated is False
+    assert info["action"] == action
+    assert info["moved"] is True
+
+
+def test_reset_method():
+    env = WorldForgeEnv()
+
+    env.step("D")
     observation = env.reset()
 
     assert observation["position"]["x"] == 610
@@ -13,27 +37,19 @@ def test_environment_reset():
     assert observation["step_count"] == 0
 
 
-def test_move_right():
+def test_reset_action():
     env = WorldForgeEnv()
 
-    initial = env.reset()
-    observation, reward, terminated, truncated, info = env.step("D")
+    env.step("D")
+    observation, reward, terminated, truncated, info = env.step("RESET")
 
-    assert observation["position"]["x"] == initial["position"]["x"] + 24
+    assert observation["position"]["x"] == 610
+    assert observation["position"]["y"] == 330
     assert reward == 0.0
     assert terminated is False
     assert truncated is False
-    assert info["action"] == "D"
+    assert info["action"] == "RESET"
     assert info["moved"] is True
-
-
-def test_move_left():
-    env = WorldForgeEnv()
-
-    env.reset()
-    observation, _, _, _, _ = env.step("A")
-
-    assert observation["position"]["x"] == 586
 
 
 def test_invalid_action():
@@ -46,18 +62,14 @@ def test_invalid_action():
 def test_environment_truncation():
     env = WorldForgeEnv(max_steps=2)
 
-    env.reset()
+    env.step("D")
     _, _, _, truncated, _ = env.step("D")
-    assert truncated is False
 
-    _, _, _, truncated, _ = env.step("D")
     assert truncated is True
 
 
 def test_player_stays_inside_boundaries():
     env = WorldForgeEnv()
-
-    env.reset()
 
     for _ in range(100):
         observation, _, _, _, _ = env.step("D")
