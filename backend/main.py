@@ -9,6 +9,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
+import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -67,6 +68,52 @@ def log_event(
     }
 
     logger.info(json.dumps(payload))
+
+
+# --------------------------------------------------
+# Headless RGB observation helpers (Dec 30 task)
+# --------------------------------------------------
+
+def create_headless_rgb_track(
+    mode: str = "neural",
+    model: Any = world_model_bundle,
+) -> PlayerWorldTrack:
+    """Instantiate a track configured for headless RGB observation calls."""
+
+    if mode == "neural":
+        return NeuralWorldTrack(model=model)
+    if mode == "metadata":
+        return PlayerWorldTrack()
+    raise ValueError("Mode must be neural or metadata")
+
+
+def get_peer_track(peer_id: str) -> PlayerWorldTrack | None:
+    """Return the active track registered for a peer, if any."""
+
+    return peer_tracks.get(peer_id)
+
+
+def get_peer_rgb_observation(
+    peer_id: str,
+    action: str | None = None,
+    reset: bool = False,
+) -> np.ndarray | None:
+    """Return a contiguous (H, W, 3) uint8 RGB observation for headless RL."""
+
+    track = peer_tracks.get(peer_id)
+    if track is None:
+        return None
+
+    if reset and hasattr(track, "reset_obs"):
+        rgb = track.reset_obs()
+    elif action is not None and hasattr(track, "step_obs"):
+        rgb = track.step_obs(action)
+    elif hasattr(track, "render_rgb_frame"):
+        rgb = track.render_rgb_frame(advance_pts=True)
+    else:
+        return None
+
+    return np.ascontiguousarray(rgb, dtype=np.uint8)
 
 
 # --------------------------------------------------
@@ -604,6 +651,9 @@ async def stats():
             "datachannel_status": datachannel_status,
             "datachannels": datachannels,
             "mode": peer_modes.get(peer_id, "neural"),
+            "headless_rgb_supported": (
+                track is not None and hasattr(track, "render_rgb_frame")
+            ),
             "action_to_frame_ms": (
                 track.action_to_frame_ms
                 if track is not None
@@ -688,17 +738,16 @@ async def offer(
     # Video mode implementation
     # --------------------------------------------------
 
-    if mode == "neural":
-        track = NeuralWorldTrack(model=world_model_bundle)
-
-    elif mode == "metadata":
-        track = PlayerWorldTrack()
-
-    else:
+    try:
+        track = create_headless_rgb_track(
+            mode=mode,
+            model=world_model_bundle,
+        )
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported video mode",
-        )
+            detail=str(exc),
+        ) from exc
 
     # --------------------------------------------------
     # Track callbacks

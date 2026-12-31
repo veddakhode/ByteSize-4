@@ -343,5 +343,78 @@ class TestNeuralWorldTrackErrorHandlingAndRGB24(unittest.IsolatedAsyncioTestCase
         self.assertGreater(f2.pts, f1.pts)
 
 
+class TestHeadlessRGBObservations(unittest.TestCase):
+    """Dec 30 (Day 22): Headless RL RGB observation rendering & main.py integration."""
+
+    def test_player_world_track_headless_reset_and_step_obs(self) -> None:
+        track = PlayerWorldTrack(width=128, height=96, fps=60)
+        obs0 = track.reset_obs()
+        self.assertEqual(obs0.shape, (96, 128, 3))
+        self.assertEqual(obs0.dtype, np.uint8)
+        self.assertTrue(obs0.flags["C_CONTIGUOUS"])
+
+        initial_pos = (track.x, track.y)
+        obs1 = track.step_obs("D")
+        self.assertEqual(obs1.shape, (96, 128, 3))
+        self.assertEqual(obs1.dtype, np.uint8)
+        self.assertTrue(obs1.flags["C_CONTIGUOUS"])
+        self.assertNotEqual((track.x, track.y), initial_pos)
+
+    def test_neural_world_track_headless_obs_and_reset(self) -> None:
+        class ResizedOutputModel:
+            def predict(self, latents, actions):
+                return np.full((64, 64, 3), 200, dtype=np.uint8)
+
+        track = NeuralWorldTrack(
+            model=ResizedOutputModel(),
+            window_size=3,
+            action_dim=4,
+            latent_shape=(1, 4, 4),
+            width=128,
+            height=96,
+            fps=60,
+        )
+        obs0 = track.reset_obs()
+        self.assertEqual(obs0.shape, (96, 128, 3))
+        self.assertEqual(obs0.dtype, np.uint8)
+        self.assertTrue(obs0.flags["C_CONTIGUOUS"])
+
+        for action in ("W", "A", "S", "D"):
+            obs = track.step_obs(action)
+            self.assertEqual(obs.shape, (96, 128, 3))
+            self.assertEqual(obs.dtype, np.uint8)
+            self.assertTrue(obs.flags["C_CONTIGUOUS"])
+
+        # window_size=3 caps lengths at 3 while tracking all 5 pushes in total_pushed
+        self.assertEqual(track.latent_buffer.build_window(as_torch=False).lengths, 3)
+        self.assertEqual(track.latent_buffer.snapshot()["total_pushed"], 5)
+
+        obs_reset = track.reset_obs()
+        self.assertEqual(obs_reset.shape, (96, 128, 3))
+        self.assertEqual(track.latent_buffer.build_window(as_torch=False).lengths, 1)
+        self.assertEqual(track.latent_buffer.snapshot()["total_pushed"], 1)
+
+    def test_main_headless_rgb_helpers(self) -> None:
+        peer_id = "test-peer-headless-rgb"
+        track = main_mod.create_headless_rgb_track(mode="metadata", model=None)
+        main_mod.peer_tracks[peer_id] = track
+        try:
+            obs_reset = main_mod.get_peer_rgb_observation(peer_id, reset=True)
+            self.assertIsNotNone(obs_reset)
+            self.assertEqual(obs_reset.ndim, 3)
+            self.assertEqual(obs_reset.shape[2], 3)
+            self.assertEqual(obs_reset.dtype, np.uint8)
+            self.assertTrue(obs_reset.flags["C_CONTIGUOUS"])
+
+            obs_step = main_mod.get_peer_rgb_observation(peer_id, action="W")
+            self.assertIsNotNone(obs_step)
+            self.assertEqual(obs_step.shape, obs_reset.shape)
+            self.assertEqual(obs_step.dtype, np.uint8)
+        finally:
+            main_mod.peer_tracks.pop(peer_id, None)
+
+        self.assertIsNone(main_mod.get_peer_rgb_observation("missing-peer"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -165,7 +165,7 @@ class LatentRollingBuffer:
 
 
 class WorldTrack(VideoStreamTrack):
-    """Base video track with snapshot and reset support."""
+    """Base video track with snapshot, reset, and headless RGB rendering support."""
 
     kind = "video"
 
@@ -205,6 +205,27 @@ class WorldTrack(VideoStreamTrack):
             "frame_count": self.frame_count,
         }
 
+    def render_bgr_frame(self, advance_pts: bool = True) -> np.ndarray:
+        """Render a blank BGR frame synchronously without WebRTC sleep."""
+        frame_bgr = np.zeros(
+            (int(self.height), int(self.width), 3),
+            dtype=np.uint8,
+        )
+        if advance_pts:
+            self._pts += int(90000 / self.fps)
+            self.frame_count += 1
+        return frame_bgr
+
+    def render_rgb_frame(self, advance_pts: bool = True) -> np.ndarray:
+        """Render a contiguous (H, W, 3) uint8 RGB observation for headless RL."""
+        frame_bgr = self.render_bgr_frame(advance_pts=advance_pts)
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        return np.ascontiguousarray(rgb, dtype=np.uint8)
+
+    def render_rgb_obs(self, advance_pts: bool = True) -> np.ndarray:
+        """Alias for WorldForgeEnv headless observation retrieval."""
+        return self.render_rgb_frame(advance_pts=advance_pts)
+
     async def reset(self) -> None:
         """Reset frame, position and latency state."""
         self.frame_count = 0
@@ -219,23 +240,18 @@ class WorldTrack(VideoStreamTrack):
         """Generate a video frame using the configured settings."""
         await asyncio.sleep(1 / self.fps)
 
-        frame_bgr = np.zeros(
-            (self.height, self.width, 3),
-            dtype=np.uint8,
-        )
+        frame_bgr = self.render_bgr_frame(advance_pts=True)
         frame = VideoFrame.from_ndarray(
             frame_bgr,
             format="bgr24",
         )
-        self._pts += int(90000 / self.fps)
-        self.frame_count += 1
         frame.pts = self._pts
         frame.time_base = Fraction(1, 90000)
         return frame
 
 
 class PlayerWorldTrack(WorldTrack):
-    """Video track supporting W/A/S/D and RESET actions."""
+    """Video track supporting W/A/S/D, RESET actions, and headless RGB observations."""
 
     def __init__(
         self,
@@ -267,6 +283,110 @@ class PlayerWorldTrack(WorldTrack):
             max(0, (self.width - self.square_size) // 2),
             max(0, (self.height - self.square_size) // 2),
         )
+
+    def _apply_action_sync(
+        self,
+        action: str,
+        pressed: bool | None = True,
+    ) -> tuple[int, int]:
+        """Synchronously apply a W/A/S/D or RESET action to player state."""
+        if pressed is False:
+            return self.x, self.y
+
+        key = (action or "").strip().upper()
+        if key == "RESET":
+            self.frame_count = 0
+            self.last_action = "RESET"
+            self.last_action_ms = time.perf_counter() * 1000.0
+            self.action_to_frame_ms = None
+            self._pending_action_ms = None
+            self.x, self.y = self._center_coords()
+            return self.x, self.y
+
+        dx, dy = 0, 0
+        if key == "W":
+            dy = -self.step
+        elif key == "S":
+            dy = self.step
+        elif key == "A":
+            dx = -self.step
+        elif key == "D":
+            dx = self.step
+        else:
+            return self.x, self.y
+
+        max_x = max(0, self.width - self.square_size)
+        max_y = max(0, self.height - self.square_size)
+        self.x = min(max(0, self.x + dx), max_x)
+        self.y = min(max(0, self.y + dy), max_y)
+        self.last_action = key
+        self.last_action_ms = time.perf_counter() * 1000.0
+        self.action_to_frame_ms = None
+        self._pending_action_ms = self.last_action_ms
+        return self.x, self.y
+
+    def _draw_player_bgr(self, img: np.ndarray) -> np.ndarray:
+        """Draw the player square onto the given BGR image and update metrics."""
+        h, w = img.shape[:2]
+        self.height = h
+        self.width = w
+
+        max_x = max(0, self.width - self.square_size)
+        max_y = max(0, self.height - self.square_size)
+        self.x = min(max(0, self.x), max_x)
+        self.y = min(max(0, self.y), max_y)
+
+        x1 = int(self.x)
+        y1 = int(self.y)
+        x2 = int(self.x + self.square_size)
+        y2 = int(self.y + self.square_size)
+
+        cv2.rectangle(
+            img,
+            (x1, y1),
+            (x2, y2),
+            (255, 255, 255),
+            thickness=-1,
+        )
+
+        # Measure action-to-frame latency.
+        if self._pending_action_ms is not None:
+            frame_time_ms = time.perf_counter() * 1000.0
+            self.action_to_frame_ms = round(
+                frame_time_ms - self._pending_action_ms,
+                2,
+            )
+            self._pending_action_ms = None
+            if self.on_latency_measured is not None:
+                self.on_latency_measured(self.action_to_frame_ms)
+
+        # Send metadata to the backend callback.
+        if self.on_frame_metadata is not None:
+            self.on_frame_metadata(self.get_capture_metadata())
+
+        return img
+
+    def render_bgr_frame(self, advance_pts: bool = True) -> np.ndarray:
+        """Render the player square synchronously as a BGR uint8 array."""
+        img = super().render_bgr_frame(advance_pts=advance_pts)
+        return self._draw_player_bgr(img)
+
+    def render_rgb_frame(self, advance_pts: bool = True) -> np.ndarray:
+        """Render the player square synchronously as a contiguous (H, W, 3) uint8 RGB array."""
+        img_bgr = self.render_bgr_frame(advance_pts=advance_pts)
+        rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        return np.ascontiguousarray(rgb, dtype=np.uint8)
+
+    def reset_obs(self) -> np.ndarray:
+        """Headless RL reset returning an initial contiguous RGB observation."""
+        self._apply_action_sync("RESET")
+        return self.render_rgb_frame(advance_pts=True)
+
+    def step_obs(self, action: str | None = None) -> np.ndarray:
+        """Headless RL step applying an action and returning a contiguous RGB observation."""
+        if action is not None:
+            self._apply_action_sync(action, pressed=True)
+        return self.render_rgb_frame(advance_pts=True)
 
     def get_snapshot(self) -> dict[str, Any]:
         """Return player position, action and frame information."""
@@ -315,88 +435,26 @@ class PlayerWorldTrack(WorldTrack):
         if key == "RESET":
             return await self.reset()
 
-        dx, dy = 0, 0
-        if key == "W":
-            dy = -self.step
-        elif key == "S":
-            dy = self.step
-        elif key == "A":
-            dx = -self.step
-        elif key == "D":
-            dx = self.step
-        else:
-            return self.x, self.y
-
         async with self._lock:
-            max_x = max(0, self.width - self.square_size)
-            max_y = max(0, self.height - self.square_size)
-            self.x = min(max(0, self.x + dx), max_x)
-            self.y = min(max(0, self.y + dy), max_y)
-            self.last_action = key
-            self.last_action_ms = time.perf_counter() * 1000.0
-            self.action_to_frame_ms = None
-            self._pending_action_ms = self.last_action_ms
-            return self.x, self.y
+            return self._apply_action_sync(key, pressed=pressed)
 
     async def reset(self) -> tuple[int, int]:
         """Reset the player square and clear latency state."""
         async with self._lock:
-            self.frame_count = 0
-            self.last_action = "RESET"
-            self.last_action_ms = time.perf_counter() * 1000.0
-            self.action_to_frame_ms = None
-            self._pending_action_ms = None
-            self.x, self.y = self._center_coords()
-            return self.x, self.y
+            return self._apply_action_sync("RESET")
 
     async def recv(self) -> VideoFrame:
         """Generate a frame and report metadata when requested."""
         frame = await super().recv()
         img = frame.to_ndarray(format="bgr24")
         async with self._lock:
-            h, w = img.shape[:2]
-            self.height = h
-            self.width = w
-
-            max_x = max(0, self.width - self.square_size)
-            max_y = max(0, self.height - self.square_size)
-            self.x = min(max(0, self.x), max_x)
-            self.y = min(max(0, self.y), max_y)
-
-            x1 = int(self.x)
-            y1 = int(self.y)
-            x2 = int(self.x + self.square_size)
-            y2 = int(self.y + self.square_size)
-
-            cv2.rectangle(
-                img,
-                (x1, y1),
-                (x2, y2),
-                (255, 255, 255),
-                thickness=-1,
-            )
+            img = self._draw_player_bgr(img)
             out_frame = VideoFrame.from_ndarray(
                 img,
                 format="bgr24",
             )
             out_frame.pts = frame.pts
             out_frame.time_base = frame.time_base
-
-            # Measure action-to-frame latency.
-            if self._pending_action_ms is not None:
-                frame_time_ms = time.perf_counter() * 1000.0
-                self.action_to_frame_ms = round(
-                    frame_time_ms - self._pending_action_ms,
-                    2,
-                )
-                self._pending_action_ms = None
-                if self.on_latency_measured is not None:
-                    self.on_latency_measured(self.action_to_frame_ms)
-
-            # Send metadata to the backend callback.
-            if self.on_frame_metadata is not None:
-                self.on_frame_metadata(self.get_capture_metadata())
-
             return out_frame
 
 
@@ -518,10 +576,10 @@ class NeuralWorldTrack(PlayerWorldTrack):
 
     def _frame_to_rgb24(
         self,
-        frame: VideoFrame,
+        frame: VideoFrame | None = None,
         bgr_img: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Convert frame to RGB24 reusing a pre-allocated buffer when possible."""
+        """Convert frame or BGR image to RGB24 reusing a pre-allocated buffer."""
         if bgr_img is not None:
             h, w = bgr_img.shape[:2]
             if (
@@ -532,9 +590,11 @@ class NeuralWorldTrack(PlayerWorldTrack):
                 self._rgb24_buf = np.empty((h, w, 3), dtype=np.uint8)
             cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB, dst=self._rgb24_buf)
             rgb = self._rgb24_buf
-        else:
+        elif frame is not None:
             rgb = np.ascontiguousarray(frame.to_ndarray(format="rgb24"))
             self._rgb24_buf = rgb
+        else:
+            raise ValueError("Either frame or bgr_img must be provided")
         self._last_rgb24 = rgb
         return rgb
 
@@ -605,6 +665,16 @@ class NeuralWorldTrack(PlayerWorldTrack):
         out_frame.time_base = time_base
         return out_frame
 
+    def _reset_neural_state(self) -> None:
+        self.latent_buffer.reset()
+        self._last_window_lengths = 0
+        self.inference_ms = 0.0
+        self.resize_rgb_ms = 0.0
+        self.last_model_error = None
+        self._last_rgb24 = None
+        self._cached_src_shape = None
+        self._mid_bgr_buf = None
+
     def push_latent_step(self, latent: Any, action: Any = None) -> RollingWindowBatch:
         """Push a latent/frame and action embedding, returning the padded past-N window."""
         self.latent_buffer.push(latent, action=action)
@@ -612,6 +682,67 @@ class NeuralWorldTrack(PlayerWorldTrack):
         batch = self.latent_buffer.build_window(as_torch=use_torch)
         self._last_window_lengths = batch.lengths
         return batch
+
+    def render_rgb_frame(self, advance_pts: bool = True) -> np.ndarray:
+        """Synchronous headless RGB24 observation including latent buffer and model inference."""
+        target_h = max(1, int(self.height))
+        target_w = max(1, int(self.width))
+
+        t_prep = time.perf_counter()
+        try:
+            img_bgr = super().render_bgr_frame(advance_pts=advance_pts)
+            latent = self._frame_to_latent(img_bgr)
+            base_rgb = self._frame_to_rgb24(bgr_img=img_bgr)
+            if base_rgb.shape[:2] != (target_h, target_w):
+                base_rgb = self._resize_to_rgb24(base_rgb, target_h, target_w)
+        except Exception as exc:
+            logger.warning("Headless frame prep/RGB24 conversion failed: %s", exc)
+            base_rgb = (
+                self._last_rgb24
+                if self._last_rgb24 is not None and self._last_rgb24.shape == (target_h, target_w, 3)
+                else np.zeros((target_h, target_w, 3), dtype=np.uint8)
+            )
+            latent = np.zeros(self.latent_buffer.latent_shape, dtype=np.float32)
+        self.resize_rgb_ms = round((time.perf_counter() - t_prep) * 1000.0, 3)
+
+        t0 = time.perf_counter()
+        batch = self.push_latent_step(latent, action=self.last_action)
+        out_rgb = base_rgb
+
+        if self.model is not None and (
+            callable(self.model) or callable(getattr(self.model, "predict", None))
+        ):
+            try:
+                model_out = self._run_model_sync(batch.latents, batch.actions)
+                self.last_model_error = None
+                if isinstance(model_out, dict):
+                    model_out = model_out.get("frame", model_out.get("rgb"))
+                if model_out is not None:
+                    out_rgb = self._resize_to_rgb24(model_out, target_h, target_w)
+                    self._last_rgb24 = out_rgb
+            except Exception as exc:
+                self.last_model_error = str(exc)
+                logger.warning("Headless distilled model inference failed; using fallback RGB24: %s", exc)
+                out_rgb = (
+                    self._last_rgb24
+                    if self._last_rgb24 is not None and self._last_rgb24.shape == (target_h, target_w, 3)
+                    else base_rgb
+                )
+
+        self.inference_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        return np.ascontiguousarray(out_rgb, dtype=np.uint8)
+
+    def reset_obs(self) -> np.ndarray:
+        """Headless RL reset clearing neural state and returning an initial RGB observation."""
+        self._apply_action_sync("RESET")
+        self._reset_neural_state()
+        return self.render_rgb_frame(advance_pts=True)
+
+    def step_obs(self, action: str | None = None) -> np.ndarray:
+        """Headless RL step advancing player and neural state, returning an RGB observation."""
+        if action is not None:
+            self._apply_action_sync(action, pressed=True)
+        return self.render_rgb_frame(advance_pts=True)
 
     def get_snapshot(self) -> dict[str, Any]:
         snap = super().get_snapshot()
@@ -624,14 +755,7 @@ class NeuralWorldTrack(PlayerWorldTrack):
 
     async def reset(self) -> tuple[int, int]:
         pos = await super().reset()
-        self.latent_buffer.reset()
-        self._last_window_lengths = 0
-        self.inference_ms = 0.0
-        self.resize_rgb_ms = 0.0
-        self.last_model_error = None
-        self._last_rgb24 = None
-        self._cached_src_shape = None
-        self._mid_bgr_buf = None
+        self._reset_neural_state()
         return pos
 
     async def recv(self) -> VideoFrame:
