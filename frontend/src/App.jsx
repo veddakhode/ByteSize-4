@@ -399,7 +399,7 @@ export default function App() {
         <span className="hint">
           {error
             ? "Connection failed — use Retry Connection above"
-            : "Week 3 Day 21: Live /model/status diagnostics & Week 3 wrap-up"}
+            : "Week 4 Day 23: Final Review Split View polish & live pane status"}
         </span>
       </footer>
 

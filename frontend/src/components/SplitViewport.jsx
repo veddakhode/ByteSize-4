@@ -73,7 +73,7 @@ export function SplitViewport({
 
   return (
     <section className={`viewport-grid ${viewMode}`}>
-      <div className="viewport">
+      <div className={`viewport ${isConnected ? "live" : ""}`}>
         {viewMode === "split" && (
           <span className="pane-label">Imagined World (WebRTC)</span>
         )}
@@ -104,7 +104,7 @@ export function SplitViewport({
 
       {viewMode === "split" && (
         <div className="viewport">
-          <span className="pane-label">Ground Truth (Reference)</span>
+          <span className="pane-label ref">Ground Truth (Reference)</span>
           <canvas
             ref={groundTruthRef}
             width={resW}
