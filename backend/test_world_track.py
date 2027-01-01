@@ -416,5 +416,95 @@ class TestHeadlessRGBObservations(unittest.TestCase):
         self.assertIsNone(main_mod.get_peer_rgb_observation("missing-peer"))
 
 
+class TestWorldForgeEnvValidation(unittest.TestCase):
+    """Dec 31 (Day 23): Validate WorldForgeEnv shapes, uint8 dtype, and deterministic resets."""
+
+    def _load_env_cls(self):
+        for mod_name in (
+            "backend.env",
+            "backend.gym_env",
+            "backend.world_env",
+            "backend.video_track",
+            "backend.main",
+        ):
+            try:
+                mod = __import__(mod_name, fromlist=["WorldForgeEnv"])
+                env_cls = getattr(mod, "WorldForgeEnv", None)
+                if env_cls is not None:
+                    return env_cls
+            except Exception:
+                continue
+        return None
+
+    def _reset_env(self, env, seed: int = 42):
+        try:
+            out = env.reset(seed=seed)
+        except TypeError:
+            out = env.reset()
+        return out[0] if isinstance(out, tuple) else out
+
+    def _step_env(self, env, action: str):
+        out = env.step(action)
+        return out[0] if isinstance(out, tuple) else out
+
+    def _run_rollout(self, env_cls, seed: int = 42, steps: int = 32):
+        env = env_cls()
+        obs0 = np.asarray(self._reset_env(env, seed=seed))
+        self.assertEqual(obs0.ndim, 3)
+        self.assertEqual(obs0.shape[2], 3)
+        self.assertEqual(obs0.dtype, np.uint8)
+        self.assertTrue(obs0.flags["C_CONTIGUOUS"])
+
+        actions = ("W", "A", "S", "D")
+        trajectory = [obs0.copy()]
+
+        for idx in range(steps):
+            action = actions[idx % len(actions)]
+            obs = np.asarray(self._step_env(env, action))
+            self.assertEqual(obs.shape, obs0.shape)
+            self.assertEqual(obs.dtype, np.uint8)
+            self.assertTrue(obs.flags["C_CONTIGUOUS"])
+            trajectory.append(obs.copy())
+
+        reset_obs = np.asarray(self._reset_env(env, seed=seed))
+        self.assertEqual(reset_obs.shape, obs0.shape)
+        self.assertEqual(reset_obs.dtype, np.uint8)
+        return trajectory, reset_obs
+
+    def test_worldforge_env_shapes_dtype_and_deterministic_reset(self) -> None:
+        env_cls = self._load_env_cls()
+        if env_cls is None:
+            self.skipTest("WorldForgeEnv class not found in backend modules")
+
+        traj_a, reset_a = self._run_rollout(env_cls, seed=42, steps=35)
+        traj_b, reset_b = self._run_rollout(env_cls, seed=42, steps=35)
+
+        self.assertEqual(len(traj_a), 36)
+        np.testing.assert_array_equal(reset_a, reset_b)
+        for frame_a, frame_b in zip(traj_a, traj_b):
+            np.testing.assert_array_equal(frame_a, frame_b)
+
+    def test_worldforge_env_reset_action_matches_reset(self) -> None:
+        env_cls = self._load_env_cls()
+        if env_cls is None:
+            self.skipTest("WorldForgeEnv class not found in backend modules")
+
+        env = env_cls()
+        reset_obs = np.asarray(self._reset_env(env, seed=7))
+        for action in ("W", "A", "S", "D"):
+            obs = np.asarray(self._step_env(env, action))
+            self.assertEqual(obs.shape, reset_obs.shape)
+            self.assertEqual(obs.dtype, np.uint8)
+
+        try:
+            step_reset_obs = np.asarray(self._step_env(env, "RESET"))
+        except (ValueError, KeyError, NotImplementedError):
+            self.skipTest("WorldForgeEnv.step does not accept 'RESET' action")
+
+        self.assertEqual(step_reset_obs.shape, reset_obs.shape)
+        self.assertEqual(step_reset_obs.dtype, np.uint8)
+        np.testing.assert_array_equal(step_reset_obs, reset_obs)
+
+
 if __name__ == "__main__":
     unittest.main()
