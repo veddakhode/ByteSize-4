@@ -9,13 +9,15 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
+import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from backend.model_loader import load_distilled_world_model
 from backend.peer_recovery import PeerRecovery
-from backend.video_track import PlayerWorldTrack
+from backend.video_track import NeuralWorldTrack, PlayerWorldTrack
 
 
 # --------------------------------------------------
@@ -33,6 +35,8 @@ peer_channels: dict[str, list[Any]] = {}
 
 peer_modes: dict[str, str] = {}
 VALID_MODES = {"neural", "metadata"}
+
+world_model_bundle = load_distilled_world_model(device="cpu")
 
 
 # --------------------------------------------------
@@ -64,6 +68,52 @@ def log_event(
     }
 
     logger.info(json.dumps(payload))
+
+
+# --------------------------------------------------
+# Headless RGB observation helpers (Dec 30 task)
+# --------------------------------------------------
+
+def create_headless_rgb_track(
+    mode: str = "neural",
+    model: Any = world_model_bundle,
+) -> PlayerWorldTrack:
+    """Instantiate a track configured for headless RGB observation calls."""
+
+    if mode == "neural":
+        return NeuralWorldTrack(model=model)
+    if mode == "metadata":
+        return PlayerWorldTrack()
+    raise ValueError("Mode must be neural or metadata")
+
+
+def get_peer_track(peer_id: str) -> PlayerWorldTrack | None:
+    """Return the active track registered for a peer, if any."""
+
+    return peer_tracks.get(peer_id)
+
+
+def get_peer_rgb_observation(
+    peer_id: str,
+    action: str | None = None,
+    reset: bool = False,
+) -> np.ndarray | None:
+    """Return a contiguous (H, W, 3) uint8 RGB observation for headless RL."""
+
+    track = peer_tracks.get(peer_id)
+    if track is None:
+        return None
+
+    if reset and hasattr(track, "reset_obs"):
+        rgb = track.reset_obs()
+    elif action is not None and hasattr(track, "step_obs"):
+        rgb = track.step_obs(action)
+    elif hasattr(track, "render_rgb_frame"):
+        rgb = track.render_rgb_frame(advance_pts=True)
+    else:
+        return None
+
+    return np.ascontiguousarray(rgb, dtype=np.uint8)
 
 
 # --------------------------------------------------
@@ -502,6 +552,43 @@ async def health():
 
 
 # --------------------------------------------------
+# Model status endpoint
+# --------------------------------------------------
+
+@app.get("/model/status")
+async def model_status():
+    """Report distilled model availability and active neural track errors."""
+
+    loaded = world_model_bundle is not None
+    track_errors = [
+        {
+            "peer_id": peer_id,
+            "last_model_error": getattr(track, "last_model_error", None),
+            "inference_ms": getattr(track, "inference_ms", None),
+            "resize_rgb_ms": getattr(track, "resize_rgb_ms", None),
+        }
+        for peer_id, track in peer_tracks.items()
+        if isinstance(track, NeuralWorldTrack)
+    ]
+
+    return {
+        "status": "loaded" if loaded else "fallback",
+        "model_loaded": loaded,
+        "path": (
+            str(getattr(world_model_bundle, "path", ""))
+            if loaded
+            else None
+        ),
+        "device": (
+            getattr(world_model_bundle, "device", "cpu")
+            if loaded
+            else None
+        ),
+        "neural_tracks": track_errors,
+    }
+
+
+# --------------------------------------------------
 # Statistics endpoint
 # --------------------------------------------------
 
@@ -564,8 +651,26 @@ async def stats():
             "datachannel_status": datachannel_status,
             "datachannels": datachannels,
             "mode": peer_modes.get(peer_id, "neural"),
+            "headless_rgb_supported": (
+                track is not None and hasattr(track, "render_rgb_frame")
+            ),
             "action_to_frame_ms": (
                 track.action_to_frame_ms
+                if track is not None
+                else None
+            ),
+            "inference_ms": (
+                getattr(track, "inference_ms", None)
+                if track is not None
+                else None
+            ),
+            "resize_rgb_ms": (
+                getattr(track, "resize_rgb_ms", None)
+                if track is not None
+                else None
+            ),
+            "last_model_error": (
+                getattr(track, "last_model_error", None)
                 if track is not None
                 else None
             ),
@@ -573,6 +678,7 @@ async def stats():
 
     return {
         "status": "ok",
+        "model_loaded": world_model_bundle is not None,
         "active_peers": len(pcs),
         "open_datachannels": sum(
             1
@@ -597,8 +703,8 @@ async def offer(
     Create a WebRTC connection.
 
     Neural mode:
-        Existing video streaming is maintained as a placeholder
-        for future DiT model integration.
+        Uses NeuralWorldTrack hooked to the distilled model bundle,
+        with safe fallback to frame streaming on model/resize errors.
 
     Metadata mode:
         Existing video streaming continues and frame metadata
@@ -632,22 +738,16 @@ async def offer(
     # Video mode implementation
     # --------------------------------------------------
 
-    if mode == "neural":
-        # Neural mode currently uses the existing video track.
-        # Future DiT inference can replace this implementation
-        # when the distilled model weights are available.
-        track = PlayerWorldTrack()
-
-    elif mode == "metadata":
-        # Metadata mode keeps normal video streaming active.
-        # Frame metadata is additionally sent through DataChannel.
-        track = PlayerWorldTrack()
-
-    else:
+    try:
+        track = create_headless_rgb_track(
+            mode=mode,
+            model=world_model_bundle,
+        )
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported video mode",
-        )
+            detail=str(exc),
+        ) from exc
 
     # --------------------------------------------------
     # Track callbacks
@@ -679,6 +779,7 @@ async def offer(
         peer_id,
         active_peers=len(pcs),
         mode=mode,
+        model_loaded=world_model_bundle is not None,
     )
 
     # --------------------------------------------------
